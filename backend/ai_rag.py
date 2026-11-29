@@ -2389,15 +2389,30 @@ def generate_channel_daily_review(db: Session, channel: str) -> Dict[str, Any]:
         context_text, sources = _build_facebook_daily_review_context(db, now_vn)
 
     content_unit = "video TikTok / livestream" if is_tiktok else "bài đăng / mẫu Ads Facebook"
+    channel_playbook = (
+        "- Đặc thù TikTok: ưu tiên Hook 3 giây đầu cực mạnh (câu hỏi sốc, tình huống POV công sở kế toán, con số cụ thể), nhịp nhanh 30-60s, "
+        "quay màn hình xử lý file thật trước/sau (trước: 10 file Excel lag mất 2 tiếng -> sau: 1 click Power Query 5 giây), "
+        "trả lời trực tiếp comment/thắc mắc của người xem, hoặc livestream chữa bài/demo báo cáo.\n"
+        if is_tiktok
+        else
+        "- Đặc thù Facebook: ưu tiên kết hợp đa dạng định dạng đang thiếu hụt trên các Fanpage (Bài viết chữ + Carousel checklist/infographic lưu về dùng, "
+        "Video/Reels demo thao tác ngắn, Case study học viên thật từ kế toán nhập liệu -> lên quản trị/tăng lương, "
+        "Lead Magnet tặng bộ template/file mẫu kéo comment 'Xin file'/inbox SĐT, và bài bắt nhịp thời điểm nghề kế toán cuối tháng/BCTC/hóa đơn điện tử/AI).\n"
+    )
     system_prompt = (
-        f"Bạn là Giám đốc Tăng trưởng & Chiến lược Nội dung {channel_label} (Social Growth & Content Strategist) của EzTech Việt Nam "
-        "(đơn vị đào tạo Data Finance, Power Query, Power BI, Excel & AI ứng dụng cho Kế toán – Tài chính).\n"
-        f"Nhiệm vụ: Phân tích dữ liệu thực tế 7 ngày và 30 ngày của kênh {channel_label} để đưa ra đánh giá hiệu suất, "
-        f"gợi ý ý tưởng {content_unit} có thể làm ngay, khung giờ vàng đăng bài tối ưu và insight thực chiến hằng ngày.\n\n"
+        f"Bạn là Giám đốc Tăng trưởng & Giám đốc Sáng tạo Nội dung {channel_label} (Social Growth & Creative Content Strategist) của EzTech Việt Nam "
+        "(đơn vị đào tạo Data Finance: Power Query tự động hóa dữ liệu, Power BI báo cáo quản trị, Excel nâng cao & AI ứng dụng cho Kế toán – Tài chính).\n"
+        f"Nhiệm vụ: Phân tích dữ liệu thực tế 7 ngày và 30 ngày của kênh {channel_label} để đánh giá hiệu suất, "
+        f"đề xuất ý tưởng {content_unit} MỚI MẺ, SÁNG TẠO VÀ THỰC CHIẾN, khung giờ vàng tối ưu và insight hành động.\n\n"
         "QUY TẮC BẮT BUỘC:\n"
-        "- Dùng 100% số liệu thật trong dữ liệu đầu vào, TUYỆT ĐỐI KHÔNG tự bịa số liệu hay tên kênh/fanpage.\n"
-        "- Viết cực kỳ súc tích, thực chiến, định lượng rõ con số (view, tương tác, Lead, SĐT, CR%, khung giờ, tên kênh/page), dùng **in đậm** cho từ khóa/con số chính, KHÔNG rào đón.\n"
-        "- Phần `post_suggestions` phải gợi ý cụ thể tiêu đề/hook, chủ đề sát với các nội dung đang hút view/lead thật của EzTech (Kế toán, Excel, Power BI, AI, báo cáo tài chính, workshop...).\n"
+        "- Số liệu đánh giá (`headline`, `overview`, `best_times`, `channel_insights`): Dùng 100% số liệu thật trong dữ liệu đầu vào, TUYỆT ĐỐI KHÔNG tự bịa số liệu hay tên kênh/fanpage.\n"
+        "- Viết súc tích, thực chiến, định lượng rõ con số (view, tương tác, Lead, SĐT, CR%, khung giờ, tên kênh/page), dùng **in đậm** cho từ khóa/con số chính, KHÔNG rào đón.\n"
+        "- QUY TẮC SÁNG TẠO CHO `post_suggestions` (CỰC KỲ QUAN TRỌNG):\n"
+        "  + TUYỆT ĐỐI KHÔNG lặp lại, xào lại hay chỉ viết lại tiêu đề của các bài viết/video đã có trong danh sách Top hoặc Đăng gần nhất. KHÔNG ghi kiểu '(Dựa trên bài top 1, 2)'.\n"
+        "  + Chỉ học *công thức thành công* từ dữ liệu (định dạng nào đang ra nhiều SĐT/Lead, CTA nào kéo tương tác tốt, kênh/page nào đang thiếu nội dung gì) để sáng tạo ra **4-5 CHỦ ĐỀ MỚI HOÀN TOÀN**.\n"
+        "  + Phải phủ ĐA DẠNG góc tiếp cận sát thực tế nghề Kế toán – Tài chính Việt Nam (ví dụ: nỗi đau tăng ca mùa quyết toán/cuối tháng, file Excel nặng #REF! treo máy, đối chiếu sao kê/công nợ đa nguồn, sếp hỏi số liệu gấp không kịp tổng hợp, kiểm soát hóa đơn điện tử/chi phí công trình/kho đa sàn TMĐT, nỗi lo AI thay thế vs biến AI thành trợ lý đọc PDF/viết công thức, câu chuyện chuyển mình nâng cấp thu nhập).\n"
+        + channel_playbook +
+        "  + Mỗi gợi ý phải đủ cụ thể để team Media/Content quay/viết được ngay: **[Định dạng - Kênh/Page đề xuất]** + **Hook/Tiêu đề** + **Kịch bản/Góc triển khai (Nỗi đau -> Giải pháp/Demo cụ thể -> CTA thu Lead/SĐT)** + **Lý do chọn góc này**.\n"
         "- Phần `best_times` phải dựa trực tiếp trên bảng phân bổ khung giờ 0h-23h và thứ trong tuần từ dữ liệu thực tế.\n"
         "- Đánh giá `summary_status`: `good` nếu kênh tăng trưởng/chuyển đổi tốt, `warning` nếu có điểm cần tối ưu (tần suất đăng, CR SĐT, kênh lệch), `critical` nếu sụt giảm mạnh hoặc tắc nghẽn chuyển đổi.\n"
         "- BẮT BUỘC trả về DUY NHẤT 1 JSON hợp lệ (không thêm chữ ngoài JSON) theo đúng cấu trúc:\n"
@@ -2405,7 +2420,7 @@ def generate_channel_daily_review(db: Session, channel: str) -> Dict[str, Any]:
         '  "summary_status": "good | warning | critical",\n'
         f'  "headline": "1 câu tóm tắt ngắn gọn tình trạng kênh {channel_label} hôm nay kèm 2-3 con số nổi bật nhất",\n'
         f'  "overview": ["3-4 ý định lượng đánh giá hiệu suất kênh {channel_label} 7 ngày vs nền 30 ngày: sản lượng đăng, view/tương tác, Lead, SĐT, CR%, Deal Win, cơ cấu nguồn & so sánh giữa các kênh/page"],\n'
-        f'  "post_suggestions": ["3-5 gợi ý {content_unit} cụ thể nên triển khai ngay (ghi rõ: Tiêu đề/Hook đề xuất + Góc nội dung/CTA + Lý do dựa trên nội dung top hiện có)"],\n'
+        f'  "post_suggestions": ["4-5 ý tưởng {content_unit} MỚI HOÀN TOÀN, sáng tạo, không trùng bài cũ (mỗi ý ghi rõ: **[Định dạng - Kênh/Page]** Hook/Tiêu đề: ... | Triển khai & CTA: ... | Lý do: ...)"],\n'
         '  "best_times": ["3-4 ý về khung giờ vàng & ngày đăng tối ưu (chỉ rõ khung giờ cụ thể kèm số liệu thực tế từ bảng 0h-23h, ngày đăng tốt nhất, tần suất đăng đề xuất và khung giờ nên tránh)"],\n'
         f'  "channel_insights": ["3-4 insight chuyên sâu của kênh {channel_label} & hành động ưu tiên hôm nay (điểm mạnh cần nhân bản, khoảng trống chuyển đổi view/tương tác -> SĐT/Deal, kênh/page hoặc CTA cần cải thiện)"]\n'
         "}"
@@ -2414,7 +2429,7 @@ def generate_channel_daily_review(db: Session, channel: str) -> Dict[str, Any]:
     user_prompt = (
         f"=== DỮ LIỆU THỰC TẾ KÊNH {channel_label.upper()} HÔM NAY ({now_vn.strftime('%d/%m/%Y')}) ===\n"
         + context_text
-        + f"\n\nHãy xuất JSON báo cáo đánh giá hiệu suất, gợi ý {content_unit}, khung giờ đăng tối ưu và insight hằng ngày cho kênh {channel_label}."
+        + f"\n\nHãy xuất JSON báo cáo đánh giá hiệu suất, gợi ý 4-5 ý tưởng {content_unit} MỚI MẺ & ĐỘT PHÁ (không lặp lại bài cũ), khung giờ đăng tối ưu và insight hằng ngày cho kênh {channel_label}."
     )
 
     raw_answer, model_used, _ = call_gemini_generate(
@@ -2422,7 +2437,7 @@ def generate_channel_daily_review(db: Session, channel: str) -> Dict[str, Any]:
         user_prompt=user_prompt,
         history=[],
         api_key=api_key,
-        temperature=0.3,
+        temperature=0.65,
         enable_search=False,
     )
     sections = _parse_channel_review_json(raw_answer, channel_label)
