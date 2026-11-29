@@ -88,6 +88,9 @@ DEFAULT_ZALO_PAGES: List[Dict[str, str]] = [
 DEFAULT_SKIP_SOURCES: List[str] = [
     "ezexcel-dung-thu",
     "test-case-123",
+    "hoc-excel",
+    "học excel",
+    "Học Excel - tải file miễn phí",
 ]
 
 # Bộ kịch bản tin nhắn theo nguồn (port nguyên bản từ `bot.py` MESSAGE_TEMPLATES)
@@ -1681,7 +1684,17 @@ def parse_bulk_phones(req: ParsePhonesRequest, db: Session = Depends(get_db)):
         else:
             invalid_count += 1
 
-        is_skipped_src = bool(source and source.strip().lower() in skip_set)
+        source_clean_lower = source.strip().lower() if source else ""
+        is_skipped_src = bool(
+            source
+            and (
+                source_clean_lower in skip_set
+                or any(source_clean_lower.startswith(s.lower()) for s in skip_set)
+                or "học excel" in source_clean_lower
+                or "hoc excel" in source_clean_lower
+                or "hoc-excel" in source_clean_lower
+            )
+        )
         if is_skipped_src:
             skipped_source_count += 1
 

@@ -375,6 +375,12 @@ def startup_event():
     except Exception as rem_err:
         logger.warning(f"Could not start exact reminder worker: {rem_err}")
 
+    try:
+        from backend.ai_rag import start_daily_review_worker_if_enabled
+        start_daily_review_worker_if_enabled()
+    except Exception as dr_err:
+        logger.warning(f"Could not start daily review worker: {dr_err}")
+
 # Tag phân loại lead: khớp CHÍNH XÁC tên tag (không dùng chuỗi con, tránh dính "TikTok HV other"...).
 # Gom cả bộ tag cũ đội sale dùng trước cuối tháng 9/2026.
 TAG_CATEGORIES = {

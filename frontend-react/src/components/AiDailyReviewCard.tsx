@@ -82,7 +82,6 @@ const CHANNEL_META: Record<
 
 export const AiDailyReviewCard: React.FC<AiDailyReviewCardProps> = ({ channel = 'overview' }) => {
   const [review, setReview] = useState<AiDailyReviewData | null>(null);
-  const [isToday, setIsToday] = useState<boolean>(false);
   const [generating, setGenerating] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -103,7 +102,6 @@ export const AiDailyReviewCard: React.FC<AiDailyReviewCardProps> = ({ channel = 
     try {
       const res = await fetchAiDailyReview(channel);
       setReview(res.review);
-      setIsToday(res.is_today);
       setGenerating(res.generating);
       setErrorMsg('');
 
@@ -133,7 +131,6 @@ export const AiDailyReviewCard: React.FC<AiDailyReviewCardProps> = ({ channel = 
     try {
       const res = await refreshAiDailyReview(channel);
       setReview(res.review);
-      setIsToday(res.is_today);
       setGenerating(false);
       setExpanded(true);
     } catch (err: any) {
@@ -163,18 +160,6 @@ export const AiDailyReviewCard: React.FC<AiDailyReviewCardProps> = ({ channel = 
                   <RefreshCw className="w-3 h-3 animate-spin" />
                   Đang tổng hợp thông số &amp; phân tích...
                 </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
-              <span className="inline-flex items-center gap-1">
-                <Clock className="w-3 h-3 text-slate-400" />
-                {review ? `Cập nhật ${review.generated_at}` : 'Tự động cập nhật mỗi ngày'}
-              </span>
-              {review?.period_label && (
-                <span className="text-slate-400">• {review.period_label}</span>
-              )}
-              {review && !isToday && !isBusy && (
-                <span className="text-amber-600 font-medium">(Bản ngày {review.date})</span>
               )}
             </div>
           </div>

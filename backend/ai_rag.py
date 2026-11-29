@@ -2552,7 +2552,8 @@ def _get_daily_review_response(db: Session, channel: str) -> Dict[str, Any]:
     is_today = bool(saved and saved.get("date") == today_str)
     has_key = bool(get_gemini_api_key(db))
 
-    if not is_today and has_key:
+    # Tự động kích hoạt tạo mới nếu đã đến hoặc qua 9h sáng VN và hôm nay chưa có bản đánh giá
+    if not is_today and has_key and now_vn.hour >= 9:
         _trigger_daily_review_bg(channel)
 
     with _CACHE_LOCK:
@@ -2616,3 +2617,72 @@ def get_tiktok_daily_review(db: Session = Depends(get_db)):
 def refresh_tiktok_daily_review(db: Session = Depends(get_db)):
     """Ép AI phân tích lại kênh TikTok ngay lập tức."""
     return _refresh_daily_review_response(db, "tiktok")
+
+
+def run_scheduled_daily_reviews(db: Session, channels: Optional[List[str]] = None, force: bool = False) -> Dict[str, Any]:
+    """Chạy tạo AI Đánh Giá Hiệu Suất & Gợi Ý Kênh (Facebook, TikTok, Overview) hằng ngày lúc 9h sáng."""
+    target_channels = channels or ["facebook", "tiktok", "overview"]
+    now_vn = get_vn_now()
+    today_str = now_vn.strftime("%Y-%m-%d")
+    results = {}
+    for ch in target_channels:
+        if ch not in ("facebook", "tiktok", "overview"):
+            continue
+        saved = _load_saved_daily_review(db, ch)
+        if not force and saved and saved.get("date") == today_str:
+            results[ch] = {"status": "skipped", "reason": f"Đã có bản đánh giá hôm nay ({today_str})"}
+            logger.info(f"[AI Daily Review] {ch}: Đã có bản hôm nay ({today_str}), bỏ qua.")
+            continue
+        try:
+            logger.info(f"[AI Daily Review] Đang chạy đánh giá kênh {ch}...")
+            with _CACHE_LOCK:
+                _DAILY_REVIEW_GENERATING[ch] = True
+            try:
+                if ch == "overview":
+                    review = generate_daily_review(db)
+                else:
+                    review = generate_channel_daily_review(db, ch)
+                results[ch] = {
+                    "status": "success",
+                    "headline": review.get("headline"),
+                    "summary_status": review.get("summary_status"),
+                    "model": review.get("model"),
+                }
+                logger.info(f"[AI Daily Review] {ch} thành công: {review.get('headline')}")
+            finally:
+                with _CACHE_LOCK:
+                    _DAILY_REVIEW_GENERATING[ch] = False
+        except Exception as e:
+            logger.error(f"[AI Daily Review] Lỗi khi tạo đánh giá {ch}: {e}")
+            results[ch] = {"status": "error", "error": str(e)}
+    return results
+
+
+def start_daily_review_worker_if_enabled():
+    """
+    Khởi động luồng kiểm tra tự động chạy AI Đánh Giá Hiệu Suất & Gợi Ý Kênh (Facebook, TikTok, Overview)
+    lúc 9h sáng VN hằng ngày. Chỉ chạm vào DB khi đồng hồ điểm đúng 9h sáng.
+    """
+    if os.getenv("DISABLE_DAILY_REVIEW_WORKER", "").strip().lower() in ("true", "1", "yes"):
+        return
+
+    def _loop():
+        last_run_date = ""
+        while True:
+            try:
+                now_vn = get_vn_now()
+                today_str = now_vn.strftime("%Y-%m-%d")
+                # Chạy lúc 9h sáng VN (từ 09:00 đến 09:05) một lần duy nhất trong ngày
+                if now_vn.hour == 9 and now_vn.minute < 5 and last_run_date != today_str:
+                    logger.info("[Scheduler] Đã đến 9h sáng VN, bắt đầu tự động chạy AI Đánh Giá Hiệu Suất...")
+                    with SessionLocal() as db_sched:
+                        run_scheduled_daily_reviews(db_sched, channels=["facebook", "tiktok", "overview"], force=False)
+                    last_run_date = today_str
+            except Exception as exc:
+                logger.warning(f"Daily review worker tick error: {exc}")
+            time.sleep(60)
+
+    t = threading.Thread(target=_loop, daemon=True, name="DailyReviewWorker")
+    t.start()
+
+
