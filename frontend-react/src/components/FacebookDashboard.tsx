@@ -46,6 +46,7 @@ import {
 import { safeParseDate, toSafeHttpUrl, copyToClipboard } from '../utils/format';
 import { ErrorBanner } from './ErrorBanner';
 import { AiDailyReviewCard } from './AiDailyReviewCard';
+import { LeadKpiGrid } from './LeadKpiGrid';
 
 const REACTION_COLORS: Record<string, string> = {
   like: '#1877F2',     // Facebook Blue
@@ -364,6 +365,17 @@ export function FacebookDashboard() {
 
       {/* Thông báo lỗi nếu API gặp sự cố */}
       <ErrorBanner message={error} onRetry={() => loadMetrics(true)} />
+
+      {/* 1.5 Hàng 6 Thẻ KPI Lead & SĐT lọc theo Facebook */}
+      <LeadKpiGrid
+        totalLeads={summary?.total_leads || 0}
+        newLeads={summary?.new_leads || 0}
+        recontactLeads={summary?.recontact_leads || 0}
+        newPhones={summary?.new_phone_leads || 0}
+        recontactPhones={summary?.recontact_phone_leads || 0}
+        previousPeriod={summary?.previous_period}
+        loading={loading}
+      />
 
       {/* 2. Hàng 5 Thẻ KPI Tóm tắt Toàn kênh */}
       <div className="ez-kpi-grid grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">

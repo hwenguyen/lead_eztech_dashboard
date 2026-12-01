@@ -17,7 +17,7 @@ from sqlalchemy import or_, desc, func
 
 from database.db import get_db
 from database.models import Post, Comment, DealWin, FactLeadActivity
-from backend.lead_metrics import classify_leads, resolve_period
+from backend.lead_metrics import classify_leads, resolve_period, compute_channel_lead_kpis
 from etl.utils import (
     VN_TZ,
     resolve_canonical_page_name,
@@ -412,6 +412,8 @@ def _compute_tiktok_metrics(
     deal_conv_rate = round((tt_deal_wins / tt_phone_leads * 100), 1) if tt_phone_leads > 0 else 0.0
     avg_reactions_per_post = round(total_reactions / total_posts, 1) if total_posts > 0 else 0.0
     avg_comments_per_post = round(total_comments_received / total_posts, 1) if total_posts > 0 else 0.0
+    kpi_pages = [target_page_name] if target_page_name else TIKTOK_PAGE_NAMES
+    lead_kpis = compute_channel_lead_kpis(db, start, end, kpi_pages, leads)
 
     result = {
         "summary": {
@@ -425,6 +427,9 @@ def _compute_tiktok_metrics(
             "new_leads": tt_new_leads,
             "recontact_leads": tt_recontact_leads,
             "phone_leads": tt_phone_leads,
+            "new_phone_leads": lead_kpis["new_phone_leads"],
+            "recontact_phone_leads": lead_kpis["recontact_phone_leads"],
+            "previous_period": lead_kpis["previous_period"],
             "comment_phones": comments_with_phone,
             "deal_wins": tt_deal_wins,
             "phone_conversion_rate": phone_conv_rate,

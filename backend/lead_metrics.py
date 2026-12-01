@@ -375,3 +375,44 @@ def classify_leads(
         _CLASSIFY_CACHE[cache_key] = (now, result)
 
         return result
+
+
+def compute_channel_lead_kpis(
+    db: Session,
+    start: datetime,
+    end: datetime,
+    page_names: List[str],
+    current_leads: Dict[int, LeadAgg],
+) -> Dict[str, Any]:
+    """Tính chỉ số SĐT mới/contact lại và so sánh kỳ trước liền kề cho 1 kênh (Facebook / TikTok)."""
+    new_phone_leads = sum(1 for l in current_leads.values() if l.is_new and l.has_phone)
+    recontact_phone_leads = sum(1 for l in current_leads.values() if not l.is_new and l.has_phone)
+
+    span_days = max(1, (end.date() - start.date()).days + 1)
+    prev_end = (start - timedelta(days=1)).replace(hour=23, minute=59, second=59, microsecond=999999)
+    prev_start = (start - timedelta(days=span_days)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    prev_leads: Dict[int, LeadAgg] = {}
+    for p_name in page_names:
+        if p_name:
+            prev_leads.update(classify_leads(db, prev_start, prev_end, page_id=p_name))
+
+    prev_new = sum(1 for l in prev_leads.values() if l.is_new)
+    prev_recontact = sum(1 for l in prev_leads.values() if not l.is_new)
+    prev_new_phone = sum(1 for l in prev_leads.values() if l.is_new and l.has_phone)
+    prev_recontact_phone = sum(1 for l in prev_leads.values() if not l.is_new and l.has_phone)
+
+    return {
+        "new_phone_leads": new_phone_leads,
+        "recontact_phone_leads": recontact_phone_leads,
+        "previous_period": {
+            "start_date": prev_start.strftime("%Y-%m-%d"),
+            "end_date": prev_end.strftime("%Y-%m-%d"),
+            "total_leads": prev_new + prev_recontact,
+            "new_leads": prev_new,
+            "recontact_leads": prev_recontact,
+            "phone_leads": prev_new_phone + prev_recontact_phone,
+            "new_phone_leads": prev_new_phone,
+            "recontact_phone_leads": prev_recontact_phone,
+        },
+    }

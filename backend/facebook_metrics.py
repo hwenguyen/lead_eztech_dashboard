@@ -19,7 +19,7 @@ from sqlalchemy import func, or_, desc
 
 from database.db import get_db
 from database.models import Post, Comment, DimLead, FactLeadActivity, DealWin, AppConfig
-from backend.lead_metrics import classify_leads, resolve_period, normalize_text, split_csv
+from backend.lead_metrics import classify_leads, resolve_period, normalize_text, split_csv, compute_channel_lead_kpis
 from etl.utils import (
     VN_TZ,
     KNOWN_PAGE_NAMES,
@@ -662,6 +662,8 @@ def get_facebook_metrics(
     deal_conv_rate = round((fb_deal_wins / fb_phone_leads * 100), 1) if fb_phone_leads > 0 else 0.0
     avg_reactions_per_post = round(total_reactions / total_posts, 1) if total_posts > 0 else 0.0
     avg_comments_per_post = round(total_comments_received / total_posts, 1) if total_posts > 0 else 0.0
+    kpi_pages = [target_page_name] if target_page_name else (fb_page_names or ["Anh Kế toán làm Data (Facebook)"])
+    lead_kpis = compute_channel_lead_kpis(db, start, end, kpi_pages, leads)
 
     result = {
         "summary": {
@@ -674,6 +676,9 @@ def get_facebook_metrics(
             "new_leads": fb_new_leads,
             "recontact_leads": fb_recontact_leads,
             "phone_leads": fb_phone_leads,
+            "new_phone_leads": lead_kpis["new_phone_leads"],
+            "recontact_phone_leads": lead_kpis["recontact_phone_leads"],
+            "previous_period": lead_kpis["previous_period"],
             "comment_phones": comments_with_phone,
             "deal_wins": fb_deal_wins,
             "phone_conversion_rate": phone_conv_rate,

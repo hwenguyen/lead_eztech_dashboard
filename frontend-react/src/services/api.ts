@@ -1165,6 +1165,9 @@ export interface FacebookSummaryData {
   new_leads: number;
   recontact_leads: number;
   phone_leads: number;
+  new_phone_leads?: number;
+  recontact_phone_leads?: number;
+  previous_period?: PreviousSummaryData;
   comment_phones: number;
   deal_wins: number;
   phone_conversion_rate: number;
