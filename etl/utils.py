@@ -254,7 +254,17 @@ PAGE_NAME_TO_PANCAKE_ID: Dict[str, str] = {
     "7661860189083943944": "tt_chiketoangenz",
     "tt_7661860189083943944": "tt_chiketoangenz",
 
-    # 8. Eztech Consultant: Zalo cá nhân
+    # 8. Học Kế toán cùng EzTech: Kênh TikTok @hocdatacungeztech
+    "Học Kế toán cùng EzTech": "tt_hocdatacungeztech",
+    "7657393326631863314": "tt_hocdatacungeztech",
+    "tt_7657393326631863314": "tt_hocdatacungeztech",
+
+    # 9. Anh kế toán Daily: Kênh TikTok @hanhtrangchoketoan
+    "Anh kế toán Daily": "tt_hanhtrangchoketoan",
+    "7602128557942293512": "tt_hanhtrangchoketoan",
+    "tt_7602128557942293512": "tt_hanhtrangchoketoan",
+
+    # 10. Eztech Consultant: Zalo cá nhân
     "Eztech Consultant": "pzl_764881945463506349",
     "764881945463506349": "pzl_764881945463506349",
     "pzl_764881945463506349": "pzl_764881945463506349",
@@ -325,8 +335,9 @@ def build_pancake_url(
 
 def build_post_url(post_id: Optional[str], page_id: Optional[str] = None, raw_url: Optional[str] = None) -> Optional[str]:
     """Tạo link chuẩn trực tiếp tới video TikTok hoặc bài viết Facebook."""
-    if raw_url and str(raw_url).startswith("http"):
-        return str(raw_url).strip()
+    raw_str = str(raw_url).strip() if raw_url else ""
+    if raw_str.startswith("http") and "/video/tt_" not in raw_str and "tiktok.com/video/" not in raw_str and not raw_str.endswith("tiktok.com/live"):
+        return raw_str
 
     if not post_id:
         return None

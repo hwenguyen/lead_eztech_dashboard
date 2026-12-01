@@ -379,7 +379,7 @@ def _compute_tiktok_metrics(
     top_posts_data = []
     for p in posts:
         clean_msg = p.message or ""
-        p_url = p.post_url or build_post_url(p.post_id, p.page_id)
+        p_url = build_post_url(p.post_id, p.page_id, p.post_url)
         raw_pid = str(p.post_id).strip()
         clean_pid = raw_pid.split("_")[-1] if "_" in raw_pid else raw_pid
 
