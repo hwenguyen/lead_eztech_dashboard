@@ -333,6 +333,27 @@ def build_pancake_url(
     return f"https://pancake.vn/{pid}?c_id={target_cid}"
 
 
+def extract_tiktok_publish_time(post_id_or_url: Optional[str]) -> Optional[datetime]:
+    """Giải mã thời gian đăng video thật (giờ VN naive) từ TikTok 64-bit Snowflake Video ID."""
+    if not post_id_or_url:
+        return None
+    s = str(post_id_or_url).strip()
+    if "live" in s.lower():
+        return None
+    tail = s.split(":")[-1]
+    if "_" in tail:
+        tail = tail.split("_")[-1]
+    if not (tail.isdigit() and 18 <= len(tail) <= 20):
+        return None
+    try:
+        ts = int(tail) >> 32
+        if 1500000000 <= ts <= 2500000000:
+            return datetime.fromtimestamp(ts, tz=VN_TZ).replace(tzinfo=None)
+    except Exception:
+        return None
+    return None
+
+
 def build_post_url(post_id: Optional[str], page_id: Optional[str] = None, raw_url: Optional[str] = None) -> Optional[str]:
     """Tạo link chuẩn trực tiếp tới video TikTok hoặc bài viết Facebook."""
     raw_str = str(raw_url).strip() if raw_url else ""

@@ -17,7 +17,7 @@ from database.models import Post, Comment
 from database.schema import ensure_schema
 from etl.pancake_client import PancakeClient
 from etl.pipeline import load_pancake_pages_config, upsert_post_data, prefetch_posts, DB_BATCH
-from etl.utils import resolve_canonical_page_name, build_post_url
+from etl.utils import resolve_canonical_page_name, build_post_url, extract_tiktok_publish_time
 from etl.auto_reply_rules import ALLOWED_SOURCE_PAGES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -69,7 +69,7 @@ def sync_posts_from_comments(db: SessionLocal, target_page_id: Optional[str] = N
         raw_url = r.post_url or p_obj.get("permalink_url") or p_obj.get("url")
         final_url = build_post_url(pid, page_id, raw_url)
         message = p_obj.get("message") or p_obj.get("title")
-        ins_at = p_obj.get("inserted_at") or r.inserted_at
+        ins_at = p_obj.get("inserted_at") or extract_tiktok_publish_time(pid) or r.inserted_at
 
         unique_posts[pid] = {
             "post_id": pid,

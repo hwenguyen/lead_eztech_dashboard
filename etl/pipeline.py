@@ -8,7 +8,7 @@ from database.db import SessionLocal
 from database.models import RawConversation, DimLead, FactLeadActivity, Comment, Post
 from database.schema import ensure_schema
 from etl.pancake_client import PancakeClient, DEFAULT_FALLBACK_PANCAKE_TOKEN
-from etl.utils import parse_pancake_date, resolve_phone, normalize_phone, is_page_id, resolve_canonical_page_name, is_source_page, clean_html, extract_phone_number, build_post_url, extract_post_info, extract_ad_info
+from etl.utils import parse_pancake_date, resolve_phone, normalize_phone, is_page_id, resolve_canonical_page_name, is_source_page, clean_html, extract_phone_number, build_post_url, extract_post_info, extract_ad_info, extract_tiktok_publish_time
 import re
 
 logging.basicConfig(level=logging.INFO)
@@ -359,9 +359,12 @@ def upsert_post_data(db: Session, post_data: dict, page_name: str, commit: bool 
         share_count = int(post_data.get('share_count') or 0)
         view_count = int(post_data.get('view_count') or 0)
         phone_number_count = int(post_data.get('phone_number_count') or 0)
-        inserted_at = parse_pancake_date(post_data.get('inserted_at'))
-        updated_at = parse_pancake_date(post_data.get('updated_at'))
         payload = post_data.get('payload')
+        is_from_comment = isinstance(payload, dict) and bool(payload.get('from_comment') or payload.get('from_comments'))
+        tt_pub_dt = extract_tiktok_publish_time(pid) if platform == 'tiktok' else None
+        raw_ins = parse_pancake_date(post_data.get('inserted_at'))
+        inserted_at = tt_pub_dt or raw_ins
+        updated_at = parse_pancake_date(post_data.get('updated_at'))
 
         if prefetched is not None and "post" in prefetched:
             rec = prefetched["post"].get(pid)
@@ -438,7 +441,9 @@ def upsert_post_data(db: Session, post_data: dict, page_name: str, commit: bool 
                 if view_count:
                     rec.view_count = view_count
                 rec.phone_number_count = phone_number_count
-                if inserted_at:
+                if tt_pub_dt:
+                    rec.inserted_at = tt_pub_dt
+                elif inserted_at and (not is_from_comment or rec.inserted_at is None):
                     rec.inserted_at = inserted_at
                 if updated_at:
                     rec.updated_at = updated_at
@@ -921,7 +926,7 @@ def run_etl_pipeline():
                                         p_obj = (c_item.get("payload") or {}).get("post") if isinstance(c_item.get("payload"), dict) else {}
                                         p_url = c_item.get("post_url") or (p_obj.get("permalink_url") if isinstance(p_obj, dict) else None) or (p_obj.get("url") if isinstance(p_obj, dict) else None)
                                         p_msg = (p_obj.get("message") or p_obj.get("title")) if isinstance(p_obj, dict) else None
-                                        p_ins = (p_obj.get("inserted_at") if isinstance(p_obj, dict) else None) or c_item.get("inserted_at")
+                                        p_ins = (p_obj.get("inserted_at") if isinstance(p_obj, dict) else None) or (extract_tiktok_publish_time(str(p_id)) if is_tiktok_page else None) or c_item.get("inserted_at")
                                         unique_posts[str(p_id)] = {
                                             "post_id": str(p_id),
                                             "page_id": str(page_id),
