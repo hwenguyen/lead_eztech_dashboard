@@ -32,7 +32,18 @@ from backend.schemas import (
     DealWinSummary,
     DealWinOptions,
 )
-from backend.lead_metrics import classify_leads, resolve_period, normalize_text, clear_metrics_cache
+from backend.lead_metrics import (
+    classify_leads,
+    resolve_period,
+    normalize_text,
+    clear_metrics_cache,
+    TAG_CATEGORIES,
+    TAG_TO_CATEGORY,
+    LEAD_TAG_BUCKETS,
+    _tag_key,
+    _categorize_tag,
+    resolve_lead_tag_category,
+)
 from etl.utils import (
     parse_pancake_date,
     parse_deal_date,
@@ -381,41 +392,8 @@ def startup_event():
     except Exception as dr_err:
         logger.warning(f"Could not start daily review worker: {dr_err}")
 
-# Tag phân loại lead: khớp CHÍNH XÁC tên tag (không dùng chuỗi con, tránh dính "TikTok HV other"...).
-# Gom cả bộ tag cũ đội sale dùng trước cuối tháng 9/2026.
-TAG_CATEGORIES = {
-    "Lead Other": ("Lead Other", "Support Other", "HV Khác"),
-    "Đào tạo": ("Đào tạo", "HV TCKT"),
-}
-
-def _tag_key(tag: str) -> str:
-    return " ".join(normalize_text(tag).split())
-
-TAG_TO_CATEGORY = {_tag_key(tag): label for label, tags in TAG_CATEGORIES.items() for tag in tags}
-
-def _categorize_tag(tag: str) -> Optional[str]:
-    return TAG_TO_CATEGORY.get(_tag_key(tag))
-
-
-def _resolve_lead_tag_category(lead) -> str:
-    cats = {_categorize_tag(t) for t in lead.tags} - {None}
-    if "Lead Other" in cats and "Đào tạo" in cats:
-        # Nếu có cả 2 nhóm tag, chọn nhóm có tag gắn gần nhất trong timeline
-        latest_cat = None
-        latest_time = None
-        for item in lead.tag_timeline:
-            cat = _categorize_tag(item.get("tag", ""))
-            if cat in ("Lead Other", "Đào tạo"):
-                t_str = item.get("tagged_at")
-                if t_str and (latest_time is None or t_str > latest_time):
-                    latest_time = t_str
-                    latest_cat = cat
-        return latest_cat or "Đào tạo"
-    if "Lead Other" in cats:
-        return "Lead Other"
-    if "Đào tạo" in cats:
-        return "Đào tạo"
-    return "Other"
+# Logic phân loại tag dùng chung từ backend.lead_metrics (alias giữ tương thích nội bộ)
+_resolve_lead_tag_category = resolve_lead_tag_category
 
 
 def _lead_matches_date(lead, day_str: str) -> bool:
@@ -555,10 +533,11 @@ def get_summary(
     ratio_new_leads = ratio_recontact_leads = 0
     new_leads_employee_stats: Counter = Counter()
     phone_leads_employee_stats: Counter = Counter()
-    tag_stats: Counter = Counter({"Lead Other": 0, "Đào tạo": 0, "Other": 0})
-    phone_tag_stats: Counter = Counter({"Lead Other": 0, "Đào tạo": 0, "Other": 0})
-    new_phone_tag_stats: Counter = Counter({"Lead Other": 0, "Đào tạo": 0, "Other": 0})
-    recontact_phone_tag_stats: Counter = Counter({"Lead Other": 0, "Đào tạo": 0, "Other": 0})
+    tag_seed = {k: 0 for k in LEAD_TAG_BUCKETS}
+    tag_stats: Counter = Counter(tag_seed)
+    phone_tag_stats: Counter = Counter(tag_seed)
+    new_phone_tag_stats: Counter = Counter(tag_seed)
+    recontact_phone_tag_stats: Counter = Counter(tag_seed)
 
     for lead in leads.values():
         # Pie Chart: mỗi lead chỉ gán cho 1 nhân viên chính để tổng không bị lặp

@@ -2,6 +2,7 @@ import os
 import sys
 import unittest
 from datetime import datetime
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -12,8 +13,10 @@ from sqlalchemy.pool import StaticPool
 
 from database.models import Base, DimLead, FactLeadActivity
 from database.db import get_db
+from backend.auth import get_current_user
 from backend.main import app
-from backend.lead_metrics import clear_metrics_cache
+from backend.rbac_config import DEPT_ADMIN
+from backend.lead_metrics import clear_metrics_cache, resolve_lead_tag_category
 
 
 class TestOverviewCrossFiltering(unittest.TestCase):
@@ -36,6 +39,9 @@ class TestOverviewCrossFiltering(unittest.TestCase):
                 db.close()
 
         app.dependency_overrides[get_db] = override_get_db
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+            id=1, username="admin", full_name="Admin", department=DEPT_ADMIN, role="admin", is_active=True
+        )
         clear_metrics_cache()
         self.client = TestClient(app)
 
@@ -203,6 +209,7 @@ class TestOverviewCrossFiltering(unittest.TestCase):
         self.assertEqual(s["total_leads"], 2)
         self.assertEqual(s["phone_leads"], 2)
         self.assertEqual(s["phone_tag_stats"]["Lead Other"], 2)
+        self.assertEqual(s["phone_tag_stats"]["B2C"], 0)
         self.assertEqual(s["phone_tag_stats"]["Other"], 1)
 
         trend_res = self.client.get("/api/metrics/trend", params=base_params)
@@ -214,6 +221,108 @@ class TestOverviewCrossFiltering(unittest.TestCase):
         list_res = self.client.get("/api/leads/list", params=base_params)
         self.assertEqual(list_res.status_code, 200)
         self.assertEqual({row["customer_id"] for row in list_res.json()["data"]}, {"cust_1", "cust_3"})
+
+    def test_b2c_and_page_variants_end_to_end(self):
+        db = self.SessionLocal()
+        try:
+            b2c_lead = DimLead(
+                customer_id="cust_b2c",
+                name="B2C Lead",
+                phone_number="0905555555",
+                phone_at=datetime(2026, 11, 18, 16, 0),
+                page_id="Eztech",
+                first_created_at=datetime(2026, 11, 18, 15, 0),
+            )
+            emp_only_lead = DimLead(
+                customer_id="cust_emp_only",
+                name="Emp Only",
+                phone_number=None,
+                phone_at=None,
+                page_id="Eztech",
+                first_created_at=datetime(2026, 11, 18, 17, 0),
+            )
+            db.add_all([b2c_lead, emp_only_lead])
+            db.flush()
+            db.add_all([
+                FactLeadActivity(
+                    lead_id=b2c_lead.id,
+                    conversation_id="conv_b2c",
+                    status_tag="B2C,Huy,Đã add",
+                    assigned_users="Huy",
+                    is_contacted=True,
+                    contacted_at=datetime(2026, 11, 18, 16, 5),
+                    contacted_dates="2026-11-18",
+                ),
+                FactLeadActivity(
+                    lead_id=emp_only_lead.id,
+                    conversation_id="conv_emp_only",
+                    status_tag="Đạt,Remind",
+                    assigned_users="Trần Đạt",
+                    is_contacted=True,
+                    contacted_at=datetime(2026, 11, 18, 17, 5),
+                    contacted_dates="2026-11-18",
+                ),
+            ])
+            db.commit()
+        finally:
+            db.close()
+
+        clear_metrics_cache()
+        base_params = {"start_date": "2026-11-17", "end_date": "2026-11-18"}
+        sum_res = self.client.get("/api/metrics/summary", params=base_params)
+        self.assertEqual(sum_res.status_code, 200)
+        s = sum_res.json()
+        self.assertEqual(s["tag_stats"], {"Lead Other": 2, "Đào tạo": 1, "B2C": 1, "Other": 2})
+        self.assertEqual(s["phone_tag_stats"]["B2C"], 1)
+
+        b2c_res = self.client.get("/api/leads/list", params={**base_params, "tag_category": "B2C"})
+        self.assertEqual(b2c_res.status_code, 200)
+        self.assertEqual({row["customer_id"] for row in b2c_res.json()["data"]}, {"cust_b2c"})
+
+        other_res = self.client.get("/api/leads/list", params={**base_params, "tag_category": "Other"})
+        self.assertEqual(other_res.status_code, 200)
+        self.assertEqual({row["customer_id"] for row in other_res.json()["data"]}, {"cust_4", "cust_emp_only"})
+
+
+class _StubLead:
+    def __init__(self, tags, tag_timeline=None):
+        self.tags = set(tags)
+        self.tag_timeline = tag_timeline or []
+
+
+class TestLeadTagClassification(unittest.TestCase):
+    def test_page_tag_variants_and_employee_tags(self):
+        for tag in ("Lead Other", "Lead other", "Support Other", "HV Khác", "Tiktok HV Other", "TikTok HV other"):
+            self.assertEqual(resolve_lead_tag_category(_StubLead([tag, "Linh", "Đã add"])), "Lead Other")
+
+        for tag in (
+            "Đào tạo",
+            "HV TCKT",
+            "Tiktok HV TCKT",
+            "TikTok TCKT",
+            "Tiktok SV TCKT",
+            "HV Sinh viên",
+            "Khoá học",
+            "Khóa học",
+            "Academy",
+        ):
+            self.assertEqual(resolve_lead_tag_category(_StubLead([tag, "Đạt", "Remind"])), "Đào tạo")
+
+        self.assertEqual(resolve_lead_tag_category(_StubLead(["B2C", "Huy", "Mess FB"])), "B2C")
+        # Status + employee-name tags collapse cleanly into Other
+        self.assertEqual(resolve_lead_tag_category(_StubLead(["Đạt", "Hồng Minh", "Data Talk", "Đã add"])), "Other")
+        # Lifecycle tag "Đã là học viên" does not override Lead Other persona
+        self.assertEqual(resolve_lead_tag_category(_StubLead(["Đã là học viên", "Tiktok HV Other"])), "Lead Other")
+
+    def test_timeline_tie_break_between_categories(self):
+        lead = _StubLead(
+            ["Tiktok HV Other", "B2C"],
+            tag_timeline=[
+                {"tag": "Tiktok HV Other", "tagged_at": "2026-11-17T10:00:00"},
+                {"tag": "B2C", "tagged_at": "2026-11-17T11:00:00"},
+            ],
+        )
+        self.assertEqual(resolve_lead_tag_category(lead), "B2C")
 
 
 if __name__ == "__main__":

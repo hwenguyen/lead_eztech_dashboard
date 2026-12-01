@@ -42,7 +42,7 @@ from database.models import (
 )
 from backend.auth import require_admin, require_tab_access
 from backend.rbac_config import get_module_scope, employee_matches_field
-from backend.lead_metrics import classify_leads, normalize_text
+from backend.lead_metrics import classify_leads, normalize_text, LEAD_TAG_BUCKETS, resolve_lead_tag_category
 from etl.utils import normalize_phone, resolve_canonical_page_name, build_pancake_url, zalo_page_keys
 
 logger = logging.getLogger("AiRagService")
@@ -346,7 +346,7 @@ DEFAULT_SEED_DOCS: List[Dict[str, str]] = [
             "- Tỷ lệ chốt Deal Win / Tổng SĐT: Mục tiêu 15-25%; dưới 10% là nghẽn ở chặng chăm sóc Zalo.\n\n"
             "3. Quy tắc phạm vi Page, Gắn Tag Pancake & Chốt chặn Bot:\n"
             "- Mặc định khi xem 'Tất cả page nguồn lead': Tính mọi Fanpage Facebook & TikTok, TRỪ page Zalo cá nhân và lọc bỏ nhóm chat Zalo (pzl_g_...).\n"
-            "- Nhóm Đào tạo: 'Đào tạo' hoặc 'HV TCKT'. Nhóm Lead Other: 'Lead Other', 'Support Other' hoặc 'HV Khác'.\n"
+            "- Nhóm Đào tạo: 'Đào tạo', 'HV TCKT', 'Tiktok HV TCKT', 'TikTok TCKT', 'Tiktok SV TCKT', 'HV Sinh viên', 'Khoá học', 'Academy'. Nhóm Lead Other: 'Lead Other', 'Support Other', 'HV Khác', 'Tiktok HV Other'. Nhóm B2C: 'B2C'. Các tag còn lại (bỏ qua tag tên nhân viên) gom vào 'Other'.\n"
             "- Chuỗi Tag Zalo chuẩn: Có thông tin -> Đã gửi TT -> Remind -> Suy nghĩ (sau 3 lần remind) -> Quan tâm sâu -> Đồng ý học -> Đã là học viên (+ Còn CN nếu còn công nợ).\n"
             "- Chốt chặn Bot tự động: Bot dừng trả lời nếu có tag học viên/khóa học hoặc khách nhắn từ khóa hỏi học phí, lộ trình, khai giảng để Sale tư vấn 1-1."
         ),
@@ -690,7 +690,7 @@ def _build_quy_trinh_dashboard_context(
                 new_l = rec_l = new_p = rec_p = un_l = un_p = as_l = as_p = 0
                 emp_stats: Dict[str, Dict[str, int]] = {}
                 page_stats: Dict[str, Dict[str, int]] = {}
-                tag_cat = Counter({"Đào tạo": 0, "Lead Other": 0, "Other": 0})
+                tag_cat = Counter({k: 0 for k in LEAD_TAG_BUCKETS})
                 for ld in lmap.values():
                     emp = ld.primary_employee or "Chưa phân công"
                     pg = resolve_canonical_page_name(ld.page_id, fallback=ld.page_id or "Khác")
@@ -727,13 +727,7 @@ def _build_quy_trinh_dashboard_context(
                     if emp == "Chưa phân công":
                         ps["unassigned"] += 1
 
-                    tags_norm = {_strip_accents(t) for t in ld.tags}
-                    if tags_norm & {"dao tao", "hv tckt"}:
-                        tag_cat["Đào tạo"] += 1
-                    elif tags_norm & {"lead other", "support other", "hv khac"}:
-                        tag_cat["Lead Other"] += 1
-                    else:
-                        tag_cat["Other"] += 1
+                    tag_cat[resolve_lead_tag_category(ld)] += 1
 
                 tot_l = new_l + rec_l
                 tot_p = new_p + rec_p
@@ -773,7 +767,7 @@ def _build_quy_trinh_dashboard_context(
                 f"- Tổng SĐT thu được: {cur_s['phones']} (SĐT Mới: {cur_s['new_phones']}, Contact lại: {cur_s['recontact_phones']}) | So kỳ trước: {d_phone:+d} SĐT\n"
                 f"- Tỷ lệ SĐT/Lead Mới: {cur_s['cr_new']}% | SĐT/Tổng Lead: {cur_s['cr_total']}% (So kỳ trước: {d_cr:+.1f} điểm %)\n"
                 f"- Lead Chưa phân công trong kỳ: {cur_s['unassigned']}/{cur_s['total']} ({cur_s['unassigned_pct']}%) | CR chưa phân công: {cur_s['unassigned_cr']}% vs Đã phân công: {cur_s['assigned_cr']}%\n"
-                f"- Phân loại Tag: Đào tạo={cur_s['tag_cat'].get('Đào tạo', 0)}, Lead Other={cur_s['tag_cat'].get('Lead Other', 0)}, Other={cur_s['tag_cat'].get('Other', 0)}\n"
+                f"- Phân loại Tag: Đào tạo={cur_s['tag_cat'].get('Đào tạo', 0)}, Lead Other={cur_s['tag_cat'].get('Lead Other', 0)}, B2C={cur_s['tag_cat'].get('B2C', 0)}, Other={cur_s['tag_cat'].get('Other', 0)}\n"
                 f"- Theo Page nguồn:\n" + ("\n".join(page_lines) or "  + Chưa có dữ liệu") + "\n"
                 f"- Theo Nhân viên Sale:\n" + ("\n".join(emp_lines) or "  + Chưa có dữ liệu")
             )

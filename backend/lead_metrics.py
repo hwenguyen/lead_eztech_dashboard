@@ -416,3 +416,61 @@ def compute_channel_lead_kpis(
             "recontact_phone_leads": prev_recontact_phone,
         },
     }
+
+
+# Tag phân loại lead (khớp chính xác sau normalize NFC + lowercase):
+# gom tên tag khác nhau theo từng page FB/TikTok/Zalo; tag còn lại (gồm tag tên NV) -> "Other".
+TAG_CATEGORIES = {
+    "Lead Other": ("Lead Other", "Support Other", "HV Khác", "Tiktok HV Other"),
+    "Đào tạo": (
+        "Đào tạo",
+        "HV TCKT",
+        "Tiktok HV TCKT",
+        "TikTok TCKT",
+        "Tiktok SV TCKT",
+        "HV Sinh viên",
+        "Khoá học",
+        "Khóa học",
+        "Academy",
+    ),
+    "B2C": ("B2C",),
+}
+TAG_CATEGORY_PRIORITY = ("Đào tạo", "B2C", "Lead Other")
+LEAD_TAG_BUCKETS = ("Lead Other", "Đào tạo", "B2C", "Other")
+
+
+def _tag_key(tag: str) -> str:
+    return " ".join(normalize_text(tag).split())
+
+
+TAG_TO_CATEGORY = {_tag_key(tag): label for label, tags in TAG_CATEGORIES.items() for tag in tags}
+
+
+def _categorize_tag(tag: str) -> Optional[str]:
+    return TAG_TO_CATEGORY.get(_tag_key(tag))
+
+
+def resolve_lead_tag_category(lead: Any) -> str:
+    """Phân loại 1 lead vào Lead Other / Đào tạo / B2C / Other (bỏ qua tag tên nhân viên)."""
+    cats = {_categorize_tag(t) for t in lead.tags} - {None}
+    if not cats:
+        return "Other"
+    if len(cats) == 1:
+        return next(iter(cats))
+    latest_cat = None
+    latest_time = None
+    for item in lead.tag_timeline or []:
+        if not isinstance(item, dict):
+            continue
+        cat = _categorize_tag(item.get("tag", ""))
+        if cat in cats:
+            t_str = item.get("tagged_at")
+            if t_str and (latest_time is None or t_str > latest_time):
+                latest_time = t_str
+                latest_cat = cat
+    if latest_cat:
+        return latest_cat
+    for cat in TAG_CATEGORY_PRIORITY:
+        if cat in cats:
+            return cat
+    return "Other"

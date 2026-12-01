@@ -52,8 +52,9 @@ const ChangePasswordModal = lazy(() => import('./components/ChangePasswordModal'
 const INVOICE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbywN2OeDtwsqXNW3Z-2j5KJ147auCNsZF6epEoWxzKK1QLO0JQvYYuXTiJWhXlXBm5h/exec';
 
 const TAG_PIE_COLOR_MAP: Record<string, string> = {
-  'Lead Other': '#1E5BD6',
   'Đào tạo': 'var(--ez-chart-navy)',
+  'Lead Other': '#1E5BD6',
+  'B2C': '#10B981',
   'Other': '#F5B400',
 };
 
@@ -1504,10 +1505,10 @@ function App() {
                           <StatsPieChart
                             title={
                               phoneCategoryFilter === 'new'
-                                ? 'SĐT Mới / Lead Other & Đào tạo'
+                                ? 'SĐT Mới / Phân loại Lead'
                                 : phoneCategoryFilter === 'recontact'
-                                ? 'SĐT Contact lại / Lead Other & Đào tạo'
-                                : 'SĐT thu được / Lead Other & Đào tạo'
+                                ? 'SĐT Contact lại / Phân loại Lead'
+                                : 'SĐT thu được / Phân loại Lead'
                             }
                             stats={
                               phoneCategoryFilter === 'new'
@@ -1545,7 +1546,7 @@ function App() {
                             colorMap={TAG_PIE_COLOR_MAP}
                           />
                           <StatsPieChart
-                            title="Tổng Lead / Lead Other & Đào tạo"
+                            title="Tổng Lead / Phân loại Lead"
                             stats={summary?.tag_stats}
                             selectedKey={selectedTagCategory}
                             onSelectKey={(tag) => {
