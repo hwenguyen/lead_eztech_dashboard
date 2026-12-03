@@ -1,0 +1,245 @@
+import os
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from database.db import Base
+from database.models import (
+    AppUser,
+    DailyChecklist,
+    DailyChecklistItem,
+    DealAuditLog,
+    DealWin,
+    SalesDeal,
+    WorkReminder,
+)
+from backend.ai_copilot import (
+    CopilotExecuteRequest,
+    _validate_and_enrich_action,
+    copilot_execute,
+)
+
+
+def make_db():
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    return sessionmaker(autocommit=False, autoflush=False, bind=engine)()
+
+
+def seed_users_and_deals(db):
+    admin = AppUser(
+        username="admin",
+        password_hash="x",
+        salt="s",
+        full_name="Admin EzTech",
+        role="admin",
+        department="Admin",
+        is_active=True,
+    )
+    sale_a = AppUser(
+        username="sale_a",
+        password_hash="x",
+        salt="s",
+        full_name="Nguyễn Văn A",
+        role="user",
+        department="Consultant",
+        is_active=True,
+    )
+    sale_b = AppUser(
+        username="sale_b",
+        password_hash="x",
+        salt="s",
+        full_name="Trần Thị B",
+        role="user",
+        department="Consultant",
+        is_active=True,
+    )
+    db.add_all([admin, sale_a, sale_b])
+    db.flush()
+
+    dw = DealWin(
+        full_name="Lê Minh Học Viên",
+        phone_number="0912345678",
+        email="old@example.com",
+        care_by="Nguyễn Văn A",
+    )
+    db.add(dw)
+    db.flush()
+
+    sd1 = SalesDeal(
+        deal_uid="deal-001",
+        deal_win_id=dw.id,
+        ngay_thu="2026-12-01",
+        sdt="0912345678",
+        ho_ten="Lê Minh Học Viên",
+        email="old@example.com",
+        lop="K17",
+        nv_cs="Nguyễn Văn A",
+        nguoi_nhap="sale_a",
+        da_thu=4500000,
+        phai_thu=3000000,
+        tong_tien=7500000,
+        note="Ghi chú cũ",
+        is_deleted=False,
+    )
+    sd2 = SalesDeal(
+        deal_uid="deal-002",
+        ngay_thu="2026-12-02",
+        sdt="0912345678",
+        ho_ten="Lê Minh Học Viên",
+        lop="K17",
+        nv_cs="Nguyễn Văn A",
+        nguoi_nhap="sale_a",
+        da_thu=3000000,
+        phai_thu=0,
+        tong_tien=3000000,
+        is_deleted=False,
+    )
+    db.add_all([sd1, sd2])
+    db.commit()
+    return admin, sale_a, sale_b, dw, sd1, sd2
+
+
+def test_whitelist_and_rbac_preview():
+    db = make_db()
+    admin, sale_a, sale_b, _, _, _ = seed_users_and_deals(db)
+
+    # 1. Sale B (scope personal) không được sửa học viên của Sale A
+    act, err = _validate_and_enrich_action(
+        db,
+        sale_b,
+        {
+            "type": "update_student",
+            "payload": {"sdt": "0912345678", "updates": {"lop": "K18"}},
+        },
+    )
+    assert act is None and err is not None and "cá nhân" in err.lower(), f"Expected RBAC block, got {act}, {err}"
+
+    # 2. Lọc bỏ trường tiền (da_thu, tong_tien) & chỉ giữ trường hợp lệ
+    act_ok, err_ok = _validate_and_enrich_action(
+        db,
+        sale_a,
+        {
+            "type": "update_student",
+            "payload": {
+                "deal_uid": "deal-001",
+                "updates": {"email": "new@example.com", "lop": "K18", "da_thu": "99999999", "tong_tien": "1"},
+            },
+        },
+    )
+    assert err_ok is None and act_ok is not None
+    assert set(act_ok["payload"]["updates"].keys()) == {"email", "lop"}
+    assert len(act_ok["preview"]["changes"]) == 2
+
+    # 3. Chỉ gửi trường cấm -> bị từ chối
+    act_forbid, err_forbid = _validate_and_enrich_action(
+        db,
+        admin,
+        {
+            "type": "update_student",
+            "payload": {"deal_uid": "deal-001", "updates": {"da_thu": "0"}},
+        },
+    )
+    assert act_forbid is None and err_forbid is not None
+    print("test_whitelist_and_rbac_preview PASSED")
+
+
+def test_execute_checklist_and_reminder():
+    db = make_db()
+    _, sale_a, _, _, _, _ = seed_users_and_deals(db)
+
+    res_cl = copilot_execute(
+        CopilotExecuteRequest(
+            action_type="create_checklist",
+            payload={
+                "title": "Việc sáng nay",
+                "checklist_date": "2026-12-03",
+                "items": ["Gọi lại 5 lead", "Gửi link lớp K18"],
+            },
+        ),
+        current_user=sale_a,
+        db=db,
+    )
+    assert res_cl["ok"] is True
+    cl = db.query(DailyChecklist).first()
+    items = db.query(DailyChecklistItem).filter(DailyChecklistItem.checklist_id == cl.id).all()
+    assert cl.title == "Việc sáng nay" and cl.owner_user_id == sale_a.id
+    assert len(items) == 2
+
+    with patch("backend.ai_copilot.invalidate_exact_reminder_cache"):
+        res_rem = copilot_execute(
+            CopilotExecuteRequest(
+                action_type="create_reminder",
+                payload={
+                    "title": "Họp review tuần",
+                    "remind_at": "2026-12-03 15:30",
+                    "priority": "high",
+                },
+            ),
+            current_user=sale_a,
+            db=db,
+        )
+    assert res_rem["ok"] is True
+    rem = db.query(WorkReminder).first()
+    assert rem.title == "Họp review tuần" and rem.priority == "high"
+    print("test_execute_checklist_and_reminder PASSED")
+
+
+def test_execute_update_student_syncs_and_audits():
+    db = make_db()
+    _, sale_a, sale_b, dw, sd1, sd2 = seed_users_and_deals(db)
+
+    # Sale B gọi trực tiếp execute -> phải bị 403
+    try:
+        copilot_execute(
+            CopilotExecuteRequest(
+                action_type="update_student",
+                payload={"deal_uid": "deal-001", "updates": {"note": "hack"}},
+            ),
+            current_user=sale_b,
+            db=db,
+        )
+        raise AssertionError("Expected 403 for Sale B")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+
+    # Sale A cập nhật email + lớp + cố chèn da_thu
+    with patch("backend.ai_copilot._update_deals_cache_for_phones", return_value=[]), patch(
+        "backend.ai_copilot._sync_phones_to_google_sheet_async"
+    ):
+        res = copilot_execute(
+            CopilotExecuteRequest(
+                action_type="update_student",
+                payload={
+                    "deal_uid": "deal-001",
+                    "updates": {"email": "updated@example.com", "lop": "K18", "da_thu": "0"},
+                },
+            ),
+            current_user=sale_a,
+            db=db,
+        )
+
+    assert res["ok"] is True
+    db.refresh(sd1)
+    db.refresh(sd2)
+    db.refresh(dw)
+    assert sd1.email == "updated@example.com"
+    assert sd1.lop == "K18"
+    assert sd2.lop == "K18"  # đồng bộ lớp học cho toàn bộ deal cùng SĐT
+    assert sd1.da_thu == 4500000  # tiền không bị đụng tới
+    assert dw.email == "updated@example.com"  # đồng bộ ngược về DealWin
+    audit = db.query(DealAuditLog).filter(DealAuditLog.deal_id == "deal-001").first()
+    assert audit is not None and audit.action == "AI Copilot cập nhật"
+    print("test_execute_update_student_syncs_and_audits PASSED")
+
+
+if __name__ == "__main__":
+    test_whitelist_and_rbac_preview()
+    test_execute_checklist_and_reminder()
+    test_execute_update_student_syncs_and_audits()
+    print("ALL AI COPILOT TESTS PASSED!")

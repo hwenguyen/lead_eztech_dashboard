@@ -44,6 +44,7 @@ const AppScriptTool = lazy(() => import('./components/AppScriptTool').then((m) =
 const ClassListDashboard = lazy(() => import('./components/ClassListDashboard').then((m) => ({ default: m.ClassListDashboard })));
 const AiAssistantDashboard = lazy(() => import('./components/AiAssistantDashboard').then((m) => ({ default: m.AiAssistantDashboard })));
 const AiDailyReviewCard = lazy(() => import('./components/AiDailyReviewCard').then((m) => ({ default: m.AiDailyReviewCard })));
+const FloatingAiCopilot = lazy(() => import('./components/FloatingAiCopilot').then((m) => ({ default: m.FloatingAiCopilot })));
 const BtvnGraderDashboard = lazy(() => import('./components/BtvnGraderDashboard').then((m) => ({ default: m.BtvnGraderDashboard })));
 const DataExportDashboard = lazy(() => import('./components/DataExportDashboard').then((m) => ({ default: m.DataExportDashboard })));
 const ProfilePage = lazy(() => import('./components/ProfilePage').then((m) => ({ default: m.ProfilePage })));
@@ -1595,6 +1596,15 @@ function App() {
               setCurrentUser(u);
               updateStoredUser(u);
             }}
+          />
+        </Suspense>
+      )}
+
+      {effectiveTab !== 'ai_assistant' && (
+        <Suspense fallback={null}>
+          <FloatingAiCopilot
+            activeTab={effectiveTab}
+            activeTabLabel={TAB_TITLES[effectiveTab] || effectiveTab}
           />
         </Suspense>
       )}

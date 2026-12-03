@@ -1814,6 +1814,55 @@ export const sendAiChatMessage = async (payload: {
   return res.data;
 };
 
+export type CopilotActionType = 'create_checklist' | 'create_reminder' | 'update_student';
+
+export interface CopilotProposedAction {
+  type: CopilotActionType;
+  title: string;
+  payload: Record<string, any>;
+  preview?: {
+    date?: string;
+    items?: string[];
+    title?: string;
+    description?: string;
+    remind_at?: string;
+    priority?: string;
+    student_name?: string;
+    phone?: string;
+    changes?: { field: string; label: string; old_value: string; new_value: string }[];
+  };
+}
+
+export interface CopilotChatResponse {
+  reply: string;
+  proposed_action: CopilotProposedAction | null;
+  tools_used: string[];
+  model?: string;
+}
+
+export interface CopilotExecuteResponse {
+  ok: boolean;
+  message: string;
+  data?: Record<string, any>;
+}
+
+export const sendCopilotChat = async (payload: {
+  message: string;
+  history: { role: 'user' | 'assistant'; content: string }[];
+  active_tab?: string;
+}): Promise<CopilotChatResponse> => {
+  const res = await apiClient.post<CopilotChatResponse>('/ai/copilot/chat', payload, { timeout: 90000 });
+  return res.data;
+};
+
+export const executeCopilotAction = async (payload: {
+  action_type: CopilotActionType;
+  payload: Record<string, any>;
+}): Promise<CopilotExecuteResponse> => {
+  const res = await apiClient.post<CopilotExecuteResponse>('/ai/copilot/execute', payload, { timeout: 45000 });
+  return res.data;
+};
+
 export type AiDailyReviewChannel = 'overview' | 'facebook' | 'tiktok';
 
 export interface AiDailyReviewData {
