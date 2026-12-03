@@ -11,6 +11,7 @@ from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session, joinedload
 
 from backend.ai_rag import (
+    GEMINI_BASE_URL,
     GENERATION_MODELS,
     build_live_data_context,
     get_gemini_api_key,
@@ -310,7 +311,7 @@ def _call_gemini_copilot_json(
     last_error = ""
     for model_name in GENERATION_MODELS:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            url = f"{GEMINI_BASE_URL}/v1beta/models/{model_name}:generateContent?key={api_key}"
             resp = requests.post(url, json=base_payload, timeout=20)
             if resp.status_code == 400 and "thinking" in resp.text.lower():
                 no_think = {

@@ -50,6 +50,7 @@ logger = logging.getLogger("AiRagService")
 router = APIRouter(prefix="/api/ai", tags=["AI RAG Assistant"])
 
 DEFAULT_GEMINI_KEY = ""
+GEMINI_BASE_URL = (os.getenv("GEMINI_API_BASE_URL") or "https://generativelanguage.googleapis.com").strip().rstrip("/")
 EMBEDDING_MODEL = "gemini-embedding-001"
 EMBEDDING_DIM = 768
 GENERATION_MODELS = [
@@ -422,7 +423,7 @@ def split_text_into_chunks(text: str, max_chars: int = 800, overlap: int = 120) 
 def embed_texts(texts: List[str], api_key: str) -> List[Optional[List[float]]]:
     if not texts:
         return []
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{EMBEDDING_MODEL}:batchEmbedContents?key={api_key}"
+    url = f"{GEMINI_BASE_URL}/v1beta/models/{EMBEDDING_MODEL}:batchEmbedContents?key={api_key}"
     requests_payload = [
         {
             "model": f"models/{EMBEDDING_MODEL}",
@@ -1547,7 +1548,7 @@ def call_gemini_generate(
     }
 
     def _post_gemini(model_name: str, body: Dict[str, Any]) -> requests.Response:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        url = f"{GEMINI_BASE_URL}/v1beta/models/{model_name}:generateContent?key={api_key}"
         resp = requests.post(url, json=body, timeout=20)
         if resp.status_code == 400 and "thinking" in resp.text.lower():
             no_think = {**body, "generationConfig": {"temperature": temperature, "maxOutputTokens": 4096}}

@@ -105,7 +105,8 @@ def _call_gemini_extract(convs_text: str, api_key: str) -> List[str]:
         },
     }
     for model_name in GENERATION_MODELS:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        base_url = (os.getenv("GEMINI_API_BASE_URL") or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+        url = f"{base_url}/v1beta/models/{model_name}:generateContent?key={api_key}"
         try:
             resp = requests.post(url, json=payload, timeout=20)
             if resp.status_code == 400 and "thinking" in resp.text.lower():
@@ -128,7 +129,8 @@ def _call_gemini_extract(convs_text: str, api_key: str) -> List[str]:
 def _embed_batch(texts: List[str], api_key: str) -> List[Optional[List[float]]]:
     if not texts:
         return []
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{EMBEDDING_MODEL}:batchEmbedContents?key={api_key}"
+    base_url = (os.getenv("GEMINI_API_BASE_URL") or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+    url = f"{base_url}/v1beta/models/{EMBEDDING_MODEL}:batchEmbedContents?key={api_key}"
     payload = {
         "requests": [
             {

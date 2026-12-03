@@ -94,7 +94,8 @@ def _call_gemini_json(system_prompt: str, user_prompt: str, api_key: Optional[st
 
     last_error = None
     for model_name in GEMINI_MODELS:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+        base_url = (os.getenv("GEMINI_API_BASE_URL") or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+        url = f"{base_url}/v1beta/models/{model_name}:generateContent?key={key}"
         try:
             resp = requests.post(url, json=payload, timeout=45)
             if resp.status_code != 200:
