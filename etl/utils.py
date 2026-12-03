@@ -203,7 +203,9 @@ KNOWN_PAGE_NAMES: Dict[str, str] = {
     # 7. Chị Kế Toán GenZ
     "7661860189083943944": "Chị Kế Toán GenZ",
     "tt_7661860189083943944": "Chị Kế Toán GenZ",
-    # 8. Học Kế toán cùng EzTech (TikTok)
+    # 8. Học Kế toán cùng EzTech (TikTok / TikTok Business Messaging)
+    "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ": "Học Kế toán cùng EzTech",
+    "-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ": "Học Kế toán cùng EzTech",
     "7657393326631863314": "Học Kế toán cùng EzTech",
     "tt_7657393326631863314": "Học Kế toán cùng EzTech",
     # 9. Anh kế toán Daily (TikTok)
@@ -255,9 +257,11 @@ PAGE_NAME_TO_PANCAKE_ID: Dict[str, str] = {
     "tt_7661860189083943944": "tt_chiketoangenz",
 
     # 8. Học Kế toán cùng EzTech: Kênh TikTok @hocdatacungeztech
-    "Học Kế toán cùng EzTech": "tt_hocdatacungeztech",
-    "7657393326631863314": "tt_hocdatacungeztech",
-    "tt_7657393326631863314": "tt_hocdatacungeztech",
+    "Học Kế toán cùng EzTech": "ttm_hocdatacungeztech",
+    "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ": "ttm_hocdatacungeztech",
+    "-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ": "ttm_hocdatacungeztech",
+    "7657393326631863314": "ttm_hocdatacungeztech",
+    "tt_7657393326631863314": "ttm_hocdatacungeztech",
 
     # 9. Anh kế toán Daily: Kênh TikTok @hanhtrangchoketoan
     "Anh kế toán Daily": "tt_hanhtrangchoketoan",
@@ -314,11 +318,19 @@ def build_pancake_url(
                         break
             if not pid and len(parts) >= 3:
                 pid = PAGE_NAME_TO_PANCAKE_ID.get(parts[2]) or PAGE_NAME_TO_PANCAKE_ID.get(f"tt_{parts[2]}") or f"tt_{parts[2]}"
+        elif conversation_id.startswith("ttm_"):
+            parts = conversation_id.split("_")
+            if len(parts) >= 2 and parts[1]:
+                pid = (
+                    PAGE_NAME_TO_PANCAKE_ID.get(parts[1])
+                    or PAGE_NAME_TO_PANCAKE_ID.get(f"ttm_{parts[1]}")
+                    or f"ttm_{parts[1]}"
+                )
         elif conversation_id.startswith("fb_"):
             parts = conversation_id.split("_")
             if len(parts) >= 2:
                 pid = PAGE_NAME_TO_PANCAKE_ID.get(parts[1]) or PAGE_NAME_TO_PANCAKE_ID.get(parts[-1]) or parts[1]
-        elif "_" in conversation_id and not conversation_id.startswith(("pzl_", "tt_")):
+        elif "_" in conversation_id and not conversation_id.startswith(("pzl_", "tt_", "ttm_")):
             parts = conversation_id.split("_")
             if len(parts) >= 2 and parts[0].isdigit():
                 pid = PAGE_NAME_TO_PANCAKE_ID.get(parts[0]) or parts[0]
@@ -365,14 +377,18 @@ def build_post_url(post_id: Optional[str], page_id: Optional[str] = None, raw_ur
 
     pid_str = str(post_id).strip()
     page_str = str(page_id or "").strip()
-    is_tiktok = page_str.startswith("tt_") or "tiktok" in resolve_canonical_page_name(page_str).lower() or pid_str.startswith("tt_")
+    is_tiktok = (
+        page_str.startswith(("tt_", "ttm_"))
+        or "tiktok" in resolve_canonical_page_name(page_str).lower()
+        or pid_str.startswith(("tt_", "ttm_"))
+    )
 
     if is_tiktok:
         clean_vid = pid_str.split(":")[-1] if ":" in pid_str else pid_str
-        if clean_vid.startswith("tt_") and "_" in clean_vid[3:]:
+        if clean_vid.startswith(("tt_", "ttm_")) and "_" in clean_vid.split("_", 1)[1]:
             clean_vid = clean_vid.split("_")[-1]
         slug = PAGE_NAME_TO_PANCAKE_ID.get(page_str) or PAGE_NAME_TO_PANCAKE_ID.get(resolve_canonical_page_name(page_str)) or ""
-        handle = slug.replace("tt_", "") if slug.startswith("tt_") else ""
+        handle = re.sub(r"^(ttm_|tt_)", "", slug) if slug.startswith(("tt_", "ttm_")) else ""
         if "live" in clean_vid:
             if handle:
                 return f"https://www.tiktok.com/@{handle}/live"
@@ -512,11 +528,11 @@ def zalo_page_keys() -> Set[str]:
 
 
 def is_page_id(val: Any) -> bool:
-    """Kiểm tra xem giá trị là ID của page (dạng số hoặc prefix pzl_/tt_/fb_) hay là tên hiển thị."""
+    """Kiểm tra xem giá trị là ID của page (dạng số hoặc prefix pzl_/tt_/ttm_/fb_) hay là tên hiển thị."""
     if not val:
         return False
     s = str(val).strip()
-    return s.isdigit() or s.startswith("pzl_") or s.startswith("tt_") or s.startswith("fb_")
+    return s.isdigit() or s.startswith(("pzl_", "tt_", "ttm_", "fb_"))
 
 
 def resolve_canonical_page_name(page_id_or_name: Any, fallback: Optional[str] = None) -> str:
@@ -526,7 +542,7 @@ def resolve_canonical_page_name(page_id_or_name: Any, fallback: Optional[str] = 
     s = str(page_id_or_name).strip()
     if s in KNOWN_PAGE_NAMES:
         return KNOWN_PAGE_NAMES[s]
-    clean_num = re.sub(r"^(pzl_|tt_|fb_)", "", s)
+    clean_num = re.sub(r"^(pzl_|ttm_|tt_|fb_)", "", s)
     if clean_num in KNOWN_PAGE_NAMES:
         return KNOWN_PAGE_NAMES[clean_num]
     if not is_page_id(s):
@@ -596,10 +612,13 @@ PAGE_NAME_TO_API_ID: Dict[str, str] = {
     "tt_7661860189083943944": "tt_7661860189083943944",
     "tt_chiketoangenz": "tt_7661860189083943944",
 
-    # 8. Học Kế toán cùng EzTech (TikTok)
-    "Học Kế toán cùng EzTech": "tt_7657393326631863314",
-    "7657393326631863314": "tt_7657393326631863314",
-    "tt_7657393326631863314": "tt_7657393326631863314",
+    # 8. Học Kế toán cùng EzTech (TikTok Business Messaging)
+    "Học Kế toán cùng EzTech": "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ",
+    "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ": "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ",
+    "-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ": "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ",
+    "ttm_hocdatacungeztech": "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ",
+    "7657393326631863314": "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ",
+    "tt_7657393326631863314": "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ",
 
     # 9. Anh kế toán Daily (TikTok)
     "Anh kế toán Daily": "tt_7602128557942293512",
@@ -629,16 +648,18 @@ def resolve_api_page_id(page_id_or_name: Any, conversation_id: Optional[str] = N
             return PAGE_NAME_TO_API_ID[canonical]
         for k, v in KNOWN_PAGE_NAMES.items():
             if v == s or v == canonical:
-                if k.startswith(("pzl_", "tt_")):
+                if k.startswith(("pzl_", "tt_", "ttm_")):
                     return k
         for k, v in KNOWN_PAGE_NAMES.items():
             if v == s or v == canonical:
                 if is_page_id(k):
                     return k
-        clean_s = re.sub(r"^(pzl_|tt_|fb_)", "", s)
-        if clean_s in KNOWN_PAGE_NAMES or f"tt_{clean_s}" in KNOWN_PAGE_NAMES or f"pzl_{clean_s}" in KNOWN_PAGE_NAMES:
-            if s.startswith(("tt_", "pzl_")):
+        clean_s = re.sub(r"^(pzl_|ttm_|tt_|fb_)", "", s)
+        if clean_s in KNOWN_PAGE_NAMES or f"tt_{clean_s}" in KNOWN_PAGE_NAMES or f"ttm_{clean_s}" in KNOWN_PAGE_NAMES or f"pzl_{clean_s}" in KNOWN_PAGE_NAMES:
+            if s.startswith(("tt_", "ttm_", "pzl_")):
                 return s
+            if f"ttm_{clean_s}" in KNOWN_PAGE_NAMES:
+                return f"ttm_{clean_s}"
             if f"tt_{clean_s}" in KNOWN_PAGE_NAMES:
                 return f"tt_{clean_s}"
             if f"pzl_{clean_s}" in KNOWN_PAGE_NAMES:
@@ -665,11 +686,15 @@ def resolve_api_page_id(page_id_or_name: Any, conversation_id: Optional[str] = N
                 return f"tt_{parts[2]}"
             if len(parts) >= 2 and parts[-1].isdigit():
                 return f"tt_{parts[-1]}"
+        elif cid.startswith("ttm_"):
+            parts = cid.split("_")
+            if len(parts) >= 2 and parts[1]:
+                return f"ttm_{parts[1]}"
         elif cid.startswith("fb_"):
             parts = cid.split("_")
             if len(parts) >= 2 and parts[1].isdigit():
                 return parts[1]
-        elif "_" in cid and not cid.startswith(("pzl_", "tt_")):
+        elif "_" in cid and not cid.startswith(("pzl_", "tt_", "ttm_")):
             parts = cid.split("_")
             if parts[0].isdigit() and len(parts[0]) >= 10:
                 # Kiểm tra xem ID số này có phải Zalo/TikTok trong KNOWN_PAGE_NAMES không

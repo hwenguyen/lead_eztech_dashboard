@@ -54,7 +54,7 @@ def _is_tiktok_page(page_name: str) -> bool:
     if page_name in TIKTOK_PAGE_NAMES:
         return True
     low = page_name.lower()
-    return "tiktok" in low or low.startswith("tt_")
+    return "tiktok" in low or low.startswith(("tt_", "ttm_"))
 
 
 def _is_zalo_page(page_name: str) -> bool:

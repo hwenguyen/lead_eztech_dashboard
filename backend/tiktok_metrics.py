@@ -38,7 +38,7 @@ TIKTOK_KNOWN_PAGES = [
     {"id": "tt_7196601676597871618", "name": "Anh Kế toán làm Data (TikTok)"},
     {"id": "tt_7456003523327919120", "name": "Hành trang cho kế toán"},
     {"id": "tt_7661860189083943944", "name": "Chị Kế Toán GenZ"},
-    {"id": "tt_7657393326631863314", "name": "Học Kế toán cùng EzTech"},
+    {"id": "ttm_-000ehbctw76rlOMLM52l4qZ14KOdQGBLSjJ", "name": "Học Kế toán cùng EzTech"},
     {"id": "tt_7602128557942293512", "name": "Anh kế toán Daily"},
 ]
 

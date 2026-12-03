@@ -211,7 +211,7 @@ class PancakeClient:
 
         # 1. Thử lấy page_access_token đang có sẵn qua /v1/pages (không làm mất token đang tồn tại)
         target = resolved_page_id
-        target_num = re.sub(r"^(pzl_|tt_|fb_)", "", target)
+        target_num = re.sub(r"^(pzl_|ttm_|tt_|fb_)", "", target)
         for idx_u, u_tok in enumerate(user_tokens_order):
             pages = self._fetch_pages_cached(u_tok, force_refresh=(force_refresh and idx_u == 0))
             for p in pages:
@@ -1069,7 +1069,7 @@ class PancakeClient:
         all_posts = all_posts[:max_limit]
         logger.info(f"Đã tải {len(all_posts)} bài viết (posts) trong {time.perf_counter() - t_start:.1f}s.")
 
-        is_tiktok = str(page_id).startswith("tt_") or "tiktok" in resolve_canonical_page_name(page_id).lower()
+        is_tiktok = str(page_id).startswith(("tt_", "ttm_")) or "tiktok" in resolve_canonical_page_name(page_id).lower()
         platform = "tiktok" if is_tiktok else "facebook"
 
         results = []
@@ -1295,7 +1295,7 @@ class PancakeClient:
 
         Lưu ý theo OpenAPI Pancake: Với InboxMessage, `message` và `content_ids` loại trừ lẫn nhau.
         """
-        is_tiktok = str(page_id).startswith("tt_") or str(conversation_id).startswith("tt_")
+        is_tiktok = str(page_id).startswith(("tt_", "ttm_")) or str(conversation_id).startswith(("tt_", "ttm_"))
 
         # === TIKTOK COMMENT: Giữ nguyên fallback 3 kiểu payload cho TikTok reply_comment ===
         if is_tiktok and action == "reply_comment":

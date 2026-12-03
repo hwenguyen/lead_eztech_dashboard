@@ -1852,7 +1852,7 @@ def get_leads_with_phones(
             continue
 
         pg_canonical = resolve_canonical_page_name(lead_page_id, fallback=lead_page_id or "")
-        is_tt = "tiktok" in pg_canonical.lower() or str(lead_page_id).startswith("tt_")
+        is_tt = "tiktok" in pg_canonical.lower() or str(lead_page_id).startswith(("tt_", "ttm_"))
         if src_filter:
             if pg_canonical.lower() != src_filter:
                 continue

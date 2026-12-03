@@ -119,7 +119,7 @@ def is_fb_page(page_id_or_name: Optional[str]) -> bool:
     if not page_id_or_name:
         return False
     s = str(page_id_or_name).strip()
-    if s.startswith("tt_") or s.startswith("pzl_"):
+    if s.startswith(("tt_", "ttm_", "pzl_")):
         return False
     canonical = resolve_canonical_page_name(s, fallback=s)
     if canonical in ZALO_PAGE_NAMES or "tiktok" in canonical.lower() or "zalo" in canonical.lower():

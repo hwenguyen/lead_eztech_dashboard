@@ -340,7 +340,7 @@ def upsert_post_data(db: Session, post_data: dict, page_name: str, commit: bool 
             return
 
         page_id = str(post_data.get('page_id') or '')
-        is_tiktok = page_id.startswith("tt_") or "tiktok" in resolve_canonical_page_name(page_id).lower() or pid.startswith("tt_")
+        is_tiktok = page_id.startswith(("tt_", "ttm_")) or "tiktok" in resolve_canonical_page_name(page_id).lower() or pid.startswith(("tt_", "ttm_"))
         platform = post_data.get("platform") or ("tiktok" if is_tiktok else "facebook")
         p_type = post_data.get('type') or ("video" if is_tiktok else "post")
         message = post_data.get('message')
@@ -575,10 +575,10 @@ def load_pancake_pages_config(sync_db: bool = True) -> List[Dict[str, Any]]:
     if page_ids:
         fallback_tok = env_default_token or db_default_tok
         existing_pids = {str(p.get("page_id", "")).strip() for p in pages_to_process}
-        existing_pids |= {re.sub(r"^(pzl_|tt_|fb_)", "", pid) for pid in existing_pids}
+        existing_pids |= {re.sub(r"^(pzl_|ttm_|tt_|fb_)", "", pid) for pid in existing_pids}
 
         for i, page_id in enumerate(page_ids):
-            clean_pid = re.sub(r"^(pzl_|tt_|fb_)", "", page_id)
+            clean_pid = re.sub(r"^(pzl_|ttm_|tt_|fb_)", "", page_id)
             if page_id not in existing_pids and clean_pid not in existing_pids:
                 token = tokens[i] if i < len(tokens) and tokens[i] else fallback_tok
                 if token:
@@ -610,13 +610,13 @@ def get_token_for_page(page_id_or_name: Optional[str] = None, conversation_id: O
     """Tra cứu page_access_token cho 1 Page cụ thể từ PANCAKE_PAGES_JSON hoặc app_configs trên DB."""
     from etl.utils import resolve_api_page_id
     target_api_id = resolve_api_page_id(page_id_or_name, conversation_id) if (page_id_or_name or conversation_id) else ""
-    target_num = re.sub(r"^(pzl_|tt_|fb_)", "", target_api_id) if target_api_id else ""
+    target_num = re.sub(r"^(pzl_|ttm_|tt_|fb_)", "", target_api_id) if target_api_id else ""
     canonical_name = resolve_canonical_page_name(page_id_or_name or target_api_id, fallback="")
 
     pages_cfg = load_pancake_pages_config(sync_db=False)
     for p in pages_cfg:
         pid = str(p.get("page_id") or "").strip()
-        pid_num = re.sub(r"^(pzl_|tt_|fb_)", "", pid)
+        pid_num = re.sub(r"^(pzl_|ttm_|tt_|fb_)", "", pid)
         pname = str(p.get("page_name") or p.get("name") or "").strip()
         tok = p.get("token")
         if not tok:
@@ -909,7 +909,7 @@ def run_etl_pipeline():
                                     logger.info(f"[LEADS] ✅ Đã đồng bộ {len(comment_leads)} leads từ comments (có SĐT/Tag) cho Page {page_id}.")
 
                                 # Tự động trích xuất các bài viết/video TikTok từ comment threads mới vào bảng posts
-                                is_tiktok_page = str(page_id).startswith("tt_") or "tiktok" in canonical_page_name.lower()
+                                is_tiktok_page = str(page_id).startswith(("tt_", "ttm_")) or "tiktok" in canonical_page_name.lower()
                                 unique_posts = {}
                                 for c_item in changed_comments:
                                     p_id = c_item.get("post_id") or ((c_item.get("payload") or {}).get("post_id") if isinstance(c_item.get("payload"), dict) else None)

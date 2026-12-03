@@ -483,7 +483,7 @@ def process_page_comment_replies(
         )
 
         # TikTok không hỗ trợ API gửi tin nhắn riêng từ comment (chỉ Facebook/Instagram hỗ trợ theo Pancake OpenAPI)
-        is_tiktok = str(page_id).startswith("tt_") or "tiktok" in resolve_canonical_page_name(page_id).lower()
+        is_tiktok = str(page_id).startswith(("tt_", "ttm_")) or "tiktok" in resolve_canonical_page_name(page_id).lower()
         env_private = os.getenv("ENABLE_PRIVATE_REPLY")
         enable_private_reply = (env_private.strip().lower() not in ("false", "0", "off", "no")) if env_private is not None else bool(ENABLE_PRIVATE_REPLY)
         can_private_reply = enable_private_reply and not is_tiktok
