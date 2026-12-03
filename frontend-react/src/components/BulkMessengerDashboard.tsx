@@ -2543,29 +2543,29 @@ export const BulkMessengerDashboard: React.FC = () => {
 
         <div className="space-y-3">
           <div>
-            <label htmlFor="bc-token-input" className="block text-xs font-semibold text-gray-700 mb-1">
-              Cách 1: Nhập Pancake Token chung (User Access Token hoặc Page Access Token)
-            </label>
-            <input
-              id="bc-token-input"
-              type="password"
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder="Dán PANCAKE_API_TOKEN của bạn vào đây..."
-              className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl text-xs font-mono focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
             <label htmlFor="bc-pages-json" className="block text-xs font-semibold text-gray-700 mb-1">
-              Cách 2 (Tùy chọn): Dán cấu hình JSON nhiều Page (PANCAKE_PAGES_JSON)
+              Cách 1 (Khuyên dùng): Dán JSON Page Access Token vĩnh viễn theo từng Page (PANCAKE_PAGES_JSON)
             </label>
             <textarea
               id="bc-pages-json"
               rows={3}
               value={pagesJsonInput}
               onChange={(e) => setPagesJsonInput(e.target.value)}
-              placeholder='VD: {"pzl_629476615535063343": "token_1", "514400205095512": "token_2"}'
+              placeholder='Lấy tại Pancake -> Cài đặt -> Công cụ. VD: {"pzl_629476615535063343": "page_tok_1", "514400205095512": "page_tok_2"}'
+              className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl text-xs font-mono focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="bc-token-input" className="block text-xs font-semibold text-gray-700 mb-1">
+              Cách 2 (Dự phòng): 1 User Access Token để tự khôi phục nếu Page Token bị mất/lỗi
+            </label>
+            <input
+              id="bc-token-input"
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="Dán User Access Token dự phòng (nếu dùng)..."
               className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl text-xs font-mono focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
             />
           </div>

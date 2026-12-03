@@ -55,11 +55,12 @@ def create_http_session() -> requests.Session:
     return session
 
 
-DEFAULT_FALLBACK_PANCAKE_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYW1lIjoiSGnhu4FuIE1pbmggTMO9IiwiZXhwIjoxODAyMjQ3MjQ1LCJhcHBsaWNhdGlvbiI6MSwidWlkIjoiOTg1NWYzNTQtN2E0Ni00OTUyLTlhNGEtYzk0YWVhZGYzOGQ2Iiwic2Vzc2lvbl9pZCI6IjY1ZTFmNzFjLTI4NTgtNGNjYi1hYzQyLWY2MDQzOTU4NzYxOCIsImlhdCI6MTc5NDQ3MTI0NSwicGFuY2FrZV9pZCI6IjUzYjAwNWNiLWY1YTYtNDhkNy1iNjk0LWM3YTg3MGE4MjgzOCIsImZiX2lkIjoiMTkwMDQyNDQ4MzUxODE0MCIsImxvZ2luX3Nlc3Npb24iOm51bGwsImZiX25hbWUiOiJIaeG7gW4gTWluaCBMw70ifQ.o-MmULfSo154E_VRW6D6kB-Nk7FfSW24XtZEp8pmhDc"
+# Không lưu User Access Token cứng trong mã nguồn; dự phòng đọc từ Neon DB (app_configs) hoặc env PANCAKE_API_TOKEN.
+DEFAULT_FALLBACK_PANCAKE_TOKEN = ""
 
 
 def _is_user_jwt(token: Optional[str]) -> bool:
-    """Nhận diện JWT cấp User (chứa uid / pancake_id / session_id) để tránh gọi thừa /v1/pages bằng Page Token."""
+    """Nhận diện JWT cấp User (chứa uid / pancake_id / session_id)."""
     if not token or token.count(".") != 2:
         return False
     try:
@@ -84,13 +85,14 @@ def _is_token_error(data: Any) -> bool:
 
 class PancakeClient:
     def __init__(self, api_token: Optional[str] = None):
-        self.api_token = api_token or os.getenv("PANCAKE_API_TOKEN") or DEFAULT_FALLBACK_PANCAKE_TOKEN
-        self.limit = int(os.getenv("CRAWL_LIMIT", "300")) 
+        # Chỉ giữ token truyền trực tiếp; khi None sẽ ưu tiên page_access_token từng page rồi mới dự phòng User token.
+        self.api_token = (api_token or "").strip() or None
+        self.limit = int(os.getenv("CRAWL_LIMIT", "300"))
         self.base_url = "https://pages.fm/api/v1"
         self.session = create_http_session()
 
     def _fetch_pages_cached(self, user_token: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        """Lấy danh sách pages từ /api/v1/pages kèm cache dùng chung giữa các client để tránh 429."""
+        """Lấy danh sách pages từ /api/v1/pages kèm cache dùng chung khi cần khôi phục bằng User Access Token."""
         if not user_token or not _is_user_jwt(user_token):
             return []
         u_key = user_token[:24]
@@ -135,73 +137,82 @@ class PancakeClient:
                 break
         return []
 
-    def _get_page_access_token(self, page_id_or_name: str, conversation_id: Optional[str] = None, force_refresh: bool = False) -> tuple:
+    def _get_page_access_token(
+        self,
+        page_id_or_name: str,
+        conversation_id: Optional[str] = None,
+        force_refresh: bool = False,
+    ) -> tuple:
         """
-        Lấy page_access_token và page_id chính xác.
-        Hỗ trợ cả User Access Token (tự sinh page_access_token) và Page Access Token truyền trực tiếp.
-        Có bộ nhớ đệm (cache 30 phút) để không gọi lặp lại /pages và /generate_page_access_token cho mỗi tin nhắn.
+        Lấy page_access_token cho Page:
+        - Bình thường: nếu đã có page_access_token (không phải User JWT) và chưa force_refresh -> dùng thẳng,
+          KHÔNG gọi /pages hay /generate_page_access_token để không làm mất token cũ.
+        - Dự phòng: chỉ dùng User Access Token (PANCAKE_API_TOKEN / PANCAKE_DEFAULT_TOKEN / fallback)
+          khi chưa có page_access_token, token hiện tại là User JWT, hoặc page token cũ báo lỗi (force_refresh=True).
         """
-        # 1. Phân giải chuẩn xác page_id thực tế của Pancake API từ tên chữ hoặc conversation_id
         resolved_page_id = resolve_api_page_id(page_id_or_name, conversation_id) or str(page_id_or_name or "").strip()
         resolved_page_name = resolve_canonical_page_name(page_id_or_name or resolved_page_id, fallback=None)
         if resolved_page_name == resolved_page_id and is_page_id(resolved_page_id):
             resolved_page_name = None
 
-        master_user_token = (os.getenv("PANCAKE_API_TOKEN") or "").strip()
-        if not master_user_token:
-            try:
-                from etl.pipeline import load_tokens_from_db
-                _, db_default_tok = load_tokens_from_db()
-                if db_default_tok and _is_user_jwt(db_default_tok):
-                    master_user_token = db_default_tok
-            except Exception:
-                pass
-        if not master_user_token:
-            master_user_token = DEFAULT_FALLBACK_PANCAKE_TOKEN
-
-        # Nếu self.api_token chưa được truyền lúc khởi tạo, tự động tra cứu từ cấu hình hệ thống / DB theo từng Page
-        active_token = self.api_token
-        if not active_token:
-            try:
-                from etl.pipeline import get_token_for_page
-                active_token = get_token_for_page(resolved_page_id, conversation_id)
-            except Exception as e:
-                logger.debug(f"Không thể tra cứu get_token_for_page: {e}")
-
-        if not active_token:
-            active_token = master_user_token
-
-        if not active_token:
-            logger.error(f"Không có PANCAKE_API_TOKEN để kết nối Pancake API cho Page '{page_id_or_name}' (resolved: '{resolved_page_id}').")
-            return None, resolved_page_id, resolved_page_name
-
-        cache_key = f"{active_token[:16]}:{resolved_page_id}"
+        cache_key = f"{(self.api_token or '')[:16]}:{resolved_page_id}"
         now_ts = time.time()
+        previous_cached_ptoken = None
         with _TOKEN_CACHE_LOCK:
             if not force_refresh and cache_key in _PAGE_TOKEN_CACHE:
                 ts, cached_ptoken, cached_pid, cached_pname = _PAGE_TOKEN_CACHE[cache_key]
                 if now_ts - ts < _PAGE_TOKEN_TTL and cached_ptoken:
                     return cached_ptoken, cached_pid, cached_pname
             elif force_refresh:
-                _PAGE_TOKEN_CACHE.pop(cache_key, None)
+                old_entry = _PAGE_TOKEN_CACHE.pop(cache_key, None)
+                if old_entry:
+                    previous_cached_ptoken = old_entry[1]
 
-        # Khi force_refresh (token cũ báo lỗi 102/105), ưu tiên master_user_token để làm mới
+        active_token = self.api_token
+        cfg_token = None
+        if not active_token or force_refresh:
+            try:
+                from etl.pipeline import get_token_for_page
+                cfg_token = get_token_for_page(resolved_page_id, conversation_id)
+                if not active_token:
+                    active_token = cfg_token
+            except Exception as e:
+                logger.debug(f"Không thể tra cứu get_token_for_page: {e}")
+
+        # Nếu admin vừa cập nhật page_access_token mới vào DB/env trong lúc token cũ lỗi, ưu tiên dùng ngay
+        failed_token = previous_cached_ptoken or self.api_token
+        if force_refresh and cfg_token and not _is_user_jwt(cfg_token) and cfg_token != failed_token:
+            with _TOKEN_CACHE_LOCK:
+                _PAGE_TOKEN_CACHE[cache_key] = (now_ts, cfg_token, resolved_page_id, resolved_page_name)
+            return cfg_token, resolved_page_id, resolved_page_name
+
+        # Chế độ bình thường: có sẵn page_access_token hợp lệ -> trả về ngay, không gen lại token
+        if active_token and not _is_user_jwt(active_token) and not force_refresh:
+            with _TOKEN_CACHE_LOCK:
+                _PAGE_TOKEN_CACHE[cache_key] = (now_ts, active_token, resolved_page_id, resolved_page_name)
+            return active_token, resolved_page_id, resolved_page_name
+
+        # Chế độ dự phòng (khi thiếu token, đang dùng User JWT, hoặc page token vừa mất/lỗi 102/105/190)
+        env_user_token = (os.getenv("PANCAKE_API_TOKEN") or "").strip()
+        db_user_token = None
+        try:
+            from etl.pipeline import load_tokens_from_db
+            _, db_default_tok = load_tokens_from_db()
+            if db_default_tok and _is_user_jwt(db_default_tok):
+                db_user_token = db_default_tok
+        except Exception:
+            pass
+
         user_tokens_order: List[str] = []
-        if force_refresh:
-            for cand_u in (master_user_token, DEFAULT_FALLBACK_PANCAKE_TOKEN, active_token):
-                if cand_u and _is_user_jwt(cand_u) and cand_u not in user_tokens_order:
-                    user_tokens_order.append(cand_u)
-        else:
-            for cand_u in (active_token, master_user_token, DEFAULT_FALLBACK_PANCAKE_TOKEN):
-                if cand_u and _is_user_jwt(cand_u) and cand_u not in user_tokens_order:
-                    user_tokens_order.append(cand_u)
+        # Thử đủ các nguồn dự phòng (token đang truyền, Neon DB PANCAKE_DEFAULT_TOKEN, env PANCAKE_API_TOKEN)
+        for cand_u in (active_token, db_user_token, env_user_token, DEFAULT_FALLBACK_PANCAKE_TOKEN):
+            if cand_u and _is_user_jwt(cand_u) and cand_u not in user_tokens_order:
+                user_tokens_order.append(cand_u)
 
-        # 2. Tra cứu page_access_token sẵn có từ /pages (cache chung)
+        # 1. Thử lấy page_access_token đang có sẵn qua /v1/pages (không làm mất token đang tồn tại)
         target = resolved_page_id
         target_num = re.sub(r"^(pzl_|tt_|fb_)", "", target)
-        # Chỉ tra qua /pages khi active_token là User JWT HOẶC đang force_refresh do Page Token cũ bị hết hạn
-        pages_lookup_tokens = user_tokens_order if (_is_user_jwt(active_token) or force_refresh) else []
-        for idx_u, u_tok in enumerate(pages_lookup_tokens):
+        for idx_u, u_tok in enumerate(user_tokens_order):
             pages = self._fetch_pages_cached(u_tok, force_refresh=(force_refresh and idx_u == 0))
             for p in pages:
                 p_id = str(p.get("id"))
@@ -210,22 +221,21 @@ class PancakeClient:
                     resolved_page_id = p_id
                     resolved_page_name = p_name or resolved_page_name
                     direct_ptoken = p.get("page_access_token") or (p.get("settings") or {}).get("page_access_token")
-                    if direct_ptoken:
+                    if direct_ptoken and not (force_refresh and direct_ptoken == failed_token):
                         with _TOKEN_CACHE_LOCK:
                             _PAGE_TOKEN_CACHE[cache_key] = (now_ts, direct_ptoken, resolved_page_id, resolved_page_name)
                         return direct_ptoken, resolved_page_id, resolved_page_name
                     break
 
-        # 3. Tạo page_access_token mới qua /generate_page_access_token nếu chưa có trong /pages hoặc đang refresh
+        # 2. Nếu chưa lấy được (hoặc page token cũ bị thu hồi), dùng User token dự phòng xin cấp lại
         candidate_ids = get_candidate_api_page_ids(resolved_page_id, conversation_id) or [resolved_page_id]
-        tokens_to_generate = user_tokens_order if (_is_user_jwt(active_token) or force_refresh) else [active_token] + [t for t in user_tokens_order if t != active_token]
-        for u_tok in tokens_to_generate:
+        for u_tok in user_tokens_order:
             for cand_id in candidate_ids:
                 try:
                     res_token = self.session.post(
                         f"{self.base_url}/pages/{cand_id}/generate_page_access_token",
                         params={"access_token": u_tok},
-                        timeout=15
+                        timeout=15,
                     )
                     if res_token.status_code == 200:
                         token_data = res_token.json()
@@ -237,11 +247,15 @@ class PancakeClient:
                 except Exception as e:
                     logger.debug(f"Lỗi khi gọi generate_page_access_token cho {cand_id}: {e}")
 
-        # 4. Fallback: Bản thân active_token chính là Page Access Token của Page đó
-        resolved_page_name = resolved_page_name or resolve_canonical_page_name(resolved_page_id, fallback=None)
-        with _TOKEN_CACHE_LOCK:
-            _PAGE_TOKEN_CACHE[cache_key] = (now_ts, active_token, resolved_page_id, resolved_page_name)
-        return active_token, resolved_page_id, resolved_page_name
+        if active_token and not _is_user_jwt(active_token):
+            with _TOKEN_CACHE_LOCK:
+                _PAGE_TOKEN_CACHE[cache_key] = (now_ts, active_token, resolved_page_id, resolved_page_name)
+            return active_token, resolved_page_id, resolved_page_name
+
+        logger.error(
+            f"Không lấy được page_access_token cho Page '{page_id_or_name}' (resolved: '{resolved_page_id}')."
+        )
+        return None, resolved_page_id, resolved_page_name
 
     def get_conversations(
         self,

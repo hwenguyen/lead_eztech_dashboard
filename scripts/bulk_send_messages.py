@@ -211,41 +211,24 @@ class PancakeBulkMessenger:
         self._page_tokens: Dict[str, str] = {}
 
     def get_page_access_token(self, target_page_id: str) -> Optional[str]:
-        """
-        Lấy Page Access Token chuẩn theo PancakeAPIDoc.
-        Nếu truyền token là User Access Token -> gọi API sinh page_access_token.
-        Nếu token vốn là Page Access Token -> dùng trực tiếp.
-        """
+        """Dùng trực tiếp Page Access Token đã cấu hình (không gọi API gen token mới)."""
         target_page_id = str(target_page_id).strip()
         if target_page_id in self._page_tokens:
             return self._page_tokens[target_page_id]
 
-        if not self.api_token:
-            logger.error("❌ Không tìm thấy PANCAKE_API_TOKEN trong môi trường hoặc tham số!")
+        tok = self.api_token
+        if not tok:
+            try:
+                from etl.pipeline import get_token_for_page
+                tok = get_token_for_page(target_page_id)
+            except Exception:
+                tok = None
+        if not tok:
+            logger.error(f"❌ Không tìm thấy page_access_token cho Page {target_page_id}!")
             return None
 
-        # 1. Thử gọi API sinh page_access_token qua User Access Token
-        clean_page_id = target_page_id.replace("fb_", "").replace("tt_", "").replace("pzl_", "")
-        token_url = f"{self.user_api_url}/pages/{clean_page_id}/generate_page_access_token"
-
-        try:
-            status_code, data, _ = http_post_json(
-                token_url,
-                params={"access_token": self.api_token},
-                timeout=15
-            )
-            if status_code == 200:
-                if data.get("success") and data.get("page_access_token"):
-                    p_token = data["page_access_token"]
-                    self._page_tokens[target_page_id] = p_token
-                    logger.info(f"🔑 Đã cấp phát thành công page_access_token cho Page {target_page_id}")
-                    return p_token
-        except Exception as e:
-            logger.debug(f"Không thể sinh token qua User Access Token: {e}")
-
-        # 2. Fallback: coi self.api_token là Page Access Token dùng luôn
-        self._page_tokens[target_page_id] = self.api_token
-        return self.api_token
+        self._page_tokens[target_page_id] = tok
+        return tok
 
     def fetch_recipients_from_db(
         self,

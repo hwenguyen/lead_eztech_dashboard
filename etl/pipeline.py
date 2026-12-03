@@ -542,10 +542,10 @@ def load_tokens_from_db() -> tuple:
 
 
 def load_pancake_pages_config(sync_db: bool = True) -> List[Dict[str, Any]]:
-    """Nạp danh sách Fanpage và token từ biến môi trường -> Neon DB app_configs -> Fallback mặc định."""
+    """Nạp danh sách Page và page_access_token từ PANCAKE_PAGES_JSON hoặc app_configs trên Neon DB."""
     pages_to_process: List[Dict[str, Any]] = []
 
-    # 1. Hỗ trợ cấu hình dạng JSON / Dict qua secret PANCAKE_PAGES_JSON, PANCAKE_CONFIG hoặc PANCAKE_API_TOKENS
+    # 1. Ưu tiên cấu hình từng Page qua JSON / Dict (PANCAKE_PAGES_JSON, PANCAKE_CONFIG, PANCAKE_API_TOKENS)
     pages_json_env = os.getenv("PANCAKE_PAGES_JSON") or os.getenv("PANCAKE_CONFIG")
     pancake_api_tokens_env = os.getenv("PANCAKE_API_TOKENS", "").strip()
     if not pages_json_env and (pancake_api_tokens_env.startswith("{") or pancake_api_tokens_env.startswith("[")):
@@ -556,7 +556,15 @@ def load_pancake_pages_config(sync_db: bool = True) -> List[Dict[str, Any]]:
         if pages_to_process:
             logger.info(f"Đã nạp {len(pages_to_process)} Fanpage từ cấu hình JSON/Dict môi trường.")
 
-    # 2. Bổ sung các page từ PAGE_IDS nếu chưa có trong danh sách
+    # 2. Chỉ đọc từ Neon DB khi không cấu hình JSON tường minh qua env (tránh biến env cũ ghi đè DB)
+    db_pages: List[Dict[str, Any]] = []
+    db_default_tok: Optional[str] = None
+    if not pages_to_process:
+        db_pages, db_default_tok = load_tokens_from_db()
+        if db_pages:
+            pages_to_process = db_pages
+
+    # 3. Bổ sung các page từ PAGE_IDS nếu chưa có trong danh sách
     page_ids_env = os.getenv("PAGE_IDS", "")
     page_ids = [p.strip() for p in page_ids_env.split(",") if p.strip()]
     single_token = os.getenv("PANCAKE_API_TOKEN", "").strip()
@@ -564,59 +572,42 @@ def load_pancake_pages_config(sync_db: bool = True) -> List[Dict[str, Any]]:
     tokens = [t.strip() for t in tokens_env.split(",") if t.strip()] if (tokens_env and not tokens_env.startswith(("{", "["))) else []
     env_default_token = single_token or (tokens[0] if tokens else None)
 
-    has_env_config = bool(pages_to_process or env_default_token or page_ids)
-
     if page_ids:
-        fallback_for_env = env_default_token or DEFAULT_FALLBACK_PANCAKE_TOKEN
+        fallback_tok = env_default_token or db_default_tok
         existing_pids = {str(p.get("page_id", "")).strip() for p in pages_to_process}
         existing_pids |= {re.sub(r"^(pzl_|tt_|fb_)", "", pid) for pid in existing_pids}
 
         for i, page_id in enumerate(page_ids):
             clean_pid = re.sub(r"^(pzl_|tt_|fb_)", "", page_id)
             if page_id not in existing_pids and clean_pid not in existing_pids:
-                token = tokens[i] if i < len(tokens) and tokens[i] else fallback_for_env
-                pages_to_process.append({
-                    "page_id": page_id,
-                    "page_name": None,
-                    "token": token
-                })
-                logger.info(f"Bổ sung Page ID '{page_id}' từ PAGE_IDS vào danh sách cào.")
+                token = tokens[i] if i < len(tokens) and tokens[i] else fallback_tok
+                if token:
+                    pages_to_process.append({
+                        "page_id": page_id,
+                        "page_name": None,
+                        "token": token,
+                    })
+                    logger.info(f"Bổ sung Page ID '{page_id}' từ PAGE_IDS vào danh sách cào.")
 
-    # 3. Đồng bộ Env -> DB khi có biến môi trường; ngược lại đọc cấu hình đã lưu trong Neon DB trước khi fallback
-    default_token = env_default_token
-    if not default_token and pages_to_process:
-        for p in pages_to_process:
-            if p.get("token"):
-                default_token = p.get("token")
-                break
+    # Chỉ đồng bộ xuống Neon DB khi cấu hình JSON tường minh được truyền qua env
+    if sync_db and pages_json_env and pages_to_process:
+        sync_tokens_to_db(pages_to_process, env_default_token)
 
-    if has_env_config:
-        if sync_db:
-            sync_tokens_to_db(pages_to_process, default_token)
-    else:
-        db_pages, db_default_tok = load_tokens_from_db()
-        if db_pages:
-            pages_to_process = db_pages
-        if not default_token and db_default_tok:
-            default_token = db_default_tok
-
-    if not default_token:
-        default_token = DEFAULT_FALLBACK_PANCAKE_TOKEN
-
+    default_token = env_default_token or db_default_tok or DEFAULT_FALLBACK_PANCAKE_TOKEN
     if not pages_to_process and default_token:
         from etl.utils import PAGE_NAME_TO_API_ID
         for api_pid in sorted(set(PAGE_NAME_TO_API_ID.values())):
             pages_to_process.append({
                 "page_id": api_pid,
                 "page_name": resolve_canonical_page_name(api_pid),
-                "token": default_token
+                "token": default_token,
             })
 
     return pages_to_process
 
 
 def get_token_for_page(page_id_or_name: Optional[str] = None, conversation_id: Optional[str] = None) -> Optional[str]:
-    """Tra cứu đúng token cho một Page cụ thể từ biến môi trường hoặc bảng app_configs trong DB."""
+    """Tra cứu page_access_token cho 1 Page cụ thể từ PANCAKE_PAGES_JSON hoặc app_configs trên DB."""
     from etl.utils import resolve_api_page_id
     target_api_id = resolve_api_page_id(page_id_or_name, conversation_id) if (page_id_or_name or conversation_id) else ""
     target_num = re.sub(r"^(pzl_|tt_|fb_)", "", target_api_id) if target_api_id else ""
@@ -635,7 +626,7 @@ def get_token_for_page(page_id_or_name: Optional[str] = None, conversation_id: O
         if canonical_name and (pname == canonical_name or resolve_canonical_page_name(pid, fallback="") == canonical_name):
             return tok
 
-    # Fallback: lấy token mặc định từ biến môi trường, DB hoặc fallback chuẩn
+    # Fallback nếu user cấu hình token mặc định (khuyến khích map đủ từng page trong PANCAKE_PAGES_JSON)
     env_tok = os.getenv("PANCAKE_API_TOKEN", "").strip()
     if env_tok:
         return env_tok
