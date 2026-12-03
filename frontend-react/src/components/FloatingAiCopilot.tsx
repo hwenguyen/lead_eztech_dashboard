@@ -167,6 +167,9 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
         payload: action.payload,
       });
       clearClientApiCache();
+      window.dispatchEvent(
+        new CustomEvent('eztech-copilot-executed', { detail: { actionType: action.type } })
+      );
       showAppToast(res.message || 'Đã thực hiện thành công!', 'success');
       setTurns((prev) =>
         prev.map((t) =>

@@ -108,6 +108,8 @@ Quy định `payload` theo từng `type`:
 
 Quy tắc quan trọng:
 - Chỉ trả `proposed_action` khi người dùng THỰC SỰ yêu cầu tạo/cập nhật. Nếu người dùng chỉ hỏi/tra cứu thì `proposed_action` PHẢI là `null`.
+- Khi trả về `proposed_action` (bất kỳ loại nào), dữ liệu CHƯA được lưu cho tới khi nhân sự bấm nút **Xác nhận** trên giao diện. Do đó trong `reply` TUYỆT ĐỐI KHÔNG nói "Đã tạo xong" hay "Đã cập nhật xong" như thể đã lưu rồi — hãy nói ngắn gọn "Mình đã soạn sẵn ..., bạn kiểm tra và bấm **Xác nhận** bên dưới để lưu nhé."
+- Với `create_checklist`, nếu người dùng yêu cầu lên checklist mà chưa liệt kê chi tiết từng đầu việc, vẫn chủ động đề xuất 3-5 đầu việc phù hợp với ngữ cảnh công việc/vai trò trong `items` để hiện thẻ xác nhận cho họ bấm lưu.
 - Với `update_student`, chỉ đề xuất khi xác định rõ đúng học viên từ ngữ cảnh; nếu thiếu SĐT/tên rõ ràng hoặc khớp nhiều học viên mơ hồ, để `proposed_action: null` và hỏi lại cho chính xác.
 """
 
@@ -370,9 +372,24 @@ def _parse_vn_datetime(raw: Optional[str]) -> datetime:
 
 def _normalize_date_str(raw: Optional[str]) -> str:
     s = (raw or "").strip()
-    if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", s) and int(s[:4]) >= 2025:
         return s
     return get_vn_now().strftime("%Y-%m-%d")
+
+
+def _extract_checklist_items(payload: Dict[str, Any], raw_action: Dict[str, Any]) -> List[str]:
+    raw_items = payload.get("items") or payload.get("tasks") or raw_action.get("items") or []
+    out: List[str] = []
+    for x in raw_items:
+        if isinstance(x, dict):
+            txt = str(x.get("content") or x.get("title") or x.get("text") or x.get("name") or "").strip()
+        else:
+            txt = str(x).strip()
+        if txt:
+            out.append(txt)
+        if len(out) >= 20:
+            break
+    return out
 
 
 def _resolve_target_student(
@@ -412,7 +429,7 @@ def _validate_and_enrich_action(
         if not has_tab_access(user, "bulletin"):
             return None, "Bạn không có quyền truy cập Bảng tin & Công việc để tạo checklist."
         cl_title = str(payload.get("title") or title or "Checklist công việc").strip()
-        items = [str(x).strip() for x in (payload.get("items") or []) if str(x).strip()][:20]
+        items = _extract_checklist_items(payload, raw_action)
         if not items:
             return None, None
         date_str = _normalize_date_str(payload.get("checklist_date"))
@@ -559,7 +576,7 @@ def copilot_execute(
         if not has_tab_access(current_user, "bulletin"):
             raise HTTPException(status_code=403, detail="Bạn không có quyền tạo checklist.")
         cl_title = str(req.payload.get("title") or "").strip() or "Checklist công việc"
-        items = [str(x).strip() for x in (req.payload.get("items") or []) if str(x).strip()][:20]
+        items = _extract_checklist_items(req.payload, {})
         if not items:
             raise HTTPException(status_code=400, detail="Checklist cần ít nhất 1 đầu việc.")
         date_str = _normalize_date_str(req.payload.get("checklist_date"))

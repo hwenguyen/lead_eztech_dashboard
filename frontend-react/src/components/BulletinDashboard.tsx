@@ -451,6 +451,20 @@ export function BulletinDashboard({ onUnreadCountChange }: BulletinDashboardProp
     }
   }, [workTab, loadReminders]);
 
+  // Tự động tải lại checklist/nhắc việc ngay khi AI Copilot thực thi xong
+  useEffect(() => {
+    const onCopilotExecuted = (e: Event) => {
+      const actionType = (e as CustomEvent<{ actionType?: string }>).detail?.actionType;
+      if (actionType === 'create_checklist') {
+        loadChecklists();
+      } else if (actionType === 'create_reminder') {
+        loadReminders();
+      }
+    };
+    window.addEventListener('eztech-copilot-executed', onCopilotExecuted);
+    return () => window.removeEventListener('eztech-copilot-executed', onCopilotExecuted);
+  }, [loadChecklists, loadReminders]);
+
   useEffect(() => {
     if (workTab === 'admin') {
       loadAdminStaffAndLogs();
