@@ -17,6 +17,7 @@ const NO_CACHE_SUBSTRINGS = [
   '/add-friend/history',
   '/admin/backfill/status',
   '/ai/',
+  '/templates',
   '/bulletin/',
   '/auth/me',
   '/auth/login',
@@ -1819,7 +1820,8 @@ export type CopilotActionType =
   | 'update_checklist'
   | 'create_reminder'
   | 'complete_reminder'
-  | 'update_student';
+  | 'update_student'
+  | 'send_pancake_message';
 
 export interface CopilotProposedAction {
   type: CopilotActionType;
@@ -1838,9 +1840,59 @@ export interface CopilotProposedAction {
     priority?: string;
     student_name?: string;
     phone?: string;
+    page_name?: string;
+    conversation_id?: string;
+    pancake_url?: string;
+    message?: string;
+    has_token?: boolean;
     changes?: { field: string; label: string; old_value: string; new_value: string }[];
   };
 }
+
+export interface MessageTemplateItem {
+  id: string;
+  title: string;
+  category: string;
+  content: string;
+  created_by?: string;
+  owner_username?: string;
+  updated_at?: string;
+  updated_by?: string;
+}
+
+export const fetchMessageTemplates = async (): Promise<{
+  templates: MessageTemplateItem[];
+  categories: string[];
+}> => {
+  const res = await apiClient.get<{ templates: MessageTemplateItem[]; categories: string[] }>('/templates');
+  return res.data;
+};
+
+export const saveMessageTemplate = async (payload: {
+  id?: string;
+  title: string;
+  category: string;
+  content: string;
+}): Promise<{ ok: boolean; template: MessageTemplateItem; templates: MessageTemplateItem[] }> => {
+  const res = await apiClient.post('/templates', payload);
+  return res.data;
+};
+
+export const deleteMessageTemplate = async (
+  id: string
+): Promise<{ ok: boolean; templates: MessageTemplateItem[] }> => {
+  const res = await apiClient.delete(`/templates/${encodeURIComponent(id)}`);
+  return res.data;
+};
+
+export const resetDefaultMessageTemplates = async (): Promise<{
+  ok: boolean;
+  added: number;
+  templates: MessageTemplateItem[];
+}> => {
+  const res = await apiClient.post('/templates/reset-defaults');
+  return res.data;
+};
 
 export interface CopilotChatResponse {
   reply: string;

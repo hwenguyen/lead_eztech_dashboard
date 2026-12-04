@@ -143,6 +143,18 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [input, isOpen]);
 
+  useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const msg = (e as CustomEvent<{ message?: string }>).detail?.message;
+      if (!msg) return;
+      setIsOpen(true);
+      setInput(msg);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    };
+    window.addEventListener('eztech-copilot-prefill', onPrefill);
+    return () => window.removeEventListener('eztech-copilot-prefill', onPrefill);
+  }, []);
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = input.trim();
@@ -235,7 +247,26 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
     if (type === 'create_reminder' || type === 'complete_reminder') {
       return <Bell className="w-3.5 h-3.5 text-amber-600 shrink-0" />;
     }
+    if (type === 'send_pancake_message') {
+      return <Send className="w-3.5 h-3.5 text-eztech shrink-0" />;
+    }
     return <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />;
+  };
+
+  const updateActionMessage = (turnId: string, nextMsg: string) => {
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.id === turnId && t.proposedAction
+          ? {
+              ...t,
+              proposedAction: {
+                ...t.proposedAction,
+                payload: { ...t.proposedAction.payload, message: nextMsg },
+              },
+            }
+          : t
+      )
+    );
   };
 
   return (
@@ -435,6 +466,42 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                                 <span className="font-semibold text-emerald-700">{ch.new_value}</span>
                               </div>
                             ))}
+                          </div>
+                        )}
+
+                        {act.type === 'send_pancake_message' && act.preview && (
+                          <div className="text-[11.5px] bg-slate-50 rounded-lg p-2.5 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                              <span className="font-semibold text-navy">
+                                {act.preview.student_name}
+                                {act.preview.phone ? ` • ${act.preview.phone}` : ''}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-eztech-light text-eztech font-semibold text-[10px]">
+                                {act.preview.page_name}
+                              </span>
+                            </div>
+                            {act.preview.has_token === false && (
+                              <div className="text-[10.5px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                                Kênh này chưa có Pancake Token (cấu hình trong Bot Gửi Tin).
+                              </div>
+                            )}
+                            <textarea
+                              rows={4}
+                              disabled={turn.actionStatus === 'done' || turn.actionStatus === 'executing'}
+                              value={String(act.payload.message ?? act.preview.message ?? '')}
+                              onChange={(e) => updateActionMessage(turn.id, e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-[11.5px] bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed"
+                            />
+                            {act.preview.pancake_url && (
+                              <a
+                                href={act.preview.pancake_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-block text-[10.5px] text-eztech hover:underline"
+                              >
+                                Mở hội thoại trên Pancake ↗
+                              </a>
+                            )}
                           </div>
                         )}
 

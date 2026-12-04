@@ -31,8 +31,10 @@ from backend.deal_entry import (
     write_audit_log,
     write_lists,
 )
+from backend.message_templates import get_message_templates
 from backend.rbac_config import (
     TAB_DISPLAY_NAMES,
+    employee_matches_field,
     get_module_scope,
     get_user_permissions,
     has_tab_access,
@@ -43,11 +45,21 @@ from database.models import (
     DailyChecklist,
     DailyChecklistItem,
     DealWin,
+    DimLead,
+    FactLeadActivity,
     SalesDeal,
     WorkReminder,
     get_vn_now,
 )
-from etl.utils import normalize_phone
+from etl.pancake_client import PancakeClient
+from etl.pipeline import get_token_for_page
+from etl.utils import (
+    build_pancake_url,
+    is_zalo_channel,
+    normalize_phone,
+    resolve_api_page_id,
+    resolve_canonical_page_name,
+)
 
 logger = logging.getLogger("AiCopilot")
 
@@ -89,12 +101,13 @@ Nhiệm vụ của bạn là hỗ trợ nhân sự:
    - `create_reminder`: Đặt lịch nhắc việc có ngày giờ cụ thể (Admin có thể truyền `owner_user_id`).
    - `complete_reminder`: Đánh dấu đã xong 1 nhắc hẹn (`reminder_id`).
    - `update_student`: Cập nhật thông tin học viên đã có (`ho_ten`, `email`, `nam_sinh`, `dia_chi`, `linh_vuc`, `chuc_vu`, `ky_vong`, `lop`, `chuong_trinh`, `nhom_cs`, `zalo`, `trang_thai`, `note`). TUYỆT ĐỐI KHÔNG đề xuất sửa tiền (`da_thu`, `phai_thu`, `tong_tien`) hoặc xóa deal — nếu người dùng yêu cầu sửa tiền/xóa, hãy từ chối lịch sự và hướng dẫn vào tab Nhập Deal.
+   - `send_pancake_message`: Gửi tin nhắn trực tiếp tới 1 khách hàng/học viên qua Pancake API (chỉ đề xuất khi người dùng yêu cầu **gửi tin nhắn**, **nhắn cho khách**, và đã xác định rõ người nhận + nội dung tin; ưu tiên chọn nội dung từ `[KHO TIN NHẮN MẪU]` nếu người dùng dẫn tên mẫu).
 
 BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown) theo đúng schema:
 {
   "reply": "Câu trả lời tiếng Việt ngắn gọn, rõ ràng, dễ đọc (hỗ trợ **in đậm**, gạch đầu dòng - và URL đầy đủ).",
   "proposed_action": null | {
-    "type": "create_checklist" | "update_checklist" | "create_reminder" | "complete_reminder" | "update_student",
+    "type": "create_checklist" | "update_checklist" | "create_reminder" | "complete_reminder" | "update_student" | "send_pancake_message",
     "title": "Tiêu đề ngắn gọn cho thẻ xác nhận",
     "payload": { ... }
   }
@@ -111,6 +124,8 @@ Quy định `payload` theo từng `type`:
   { "reminder_id": 789 }
 - `update_student`:
   { "deal_uid": "deal_uid chính xác từ ngữ cảnh (hoặc để trống nếu chỉ có sdt)", "sdt": "SĐT chuẩn 10 số", "updates": { "<tên_trường>": "<giá_trị_mới>" } }
+- `send_pancake_message`:
+  { "conversation_id": "conversation_id chính xác từ [HỘI THOẠI PANCAKE KHỚP SĐT]", "page_id": "page_id tương ứng", "sdt": "SĐT chuẩn 10 số", "message": "Nội dung tin nhắn thuần tiếng Việt đã thay tên/xưng hô tự nhiên, không chứa dấu ngoặc spintax" }
 
 Quy tắc quan trọng:
 - Chỉ trả `proposed_action` khi người dùng THỰC SỰ yêu cầu tạo/cập nhật/đánh dấu xong. Nếu người dùng chỉ hỏi/tra cứu thì `proposed_action` PHẢI là `null`.
@@ -138,6 +153,7 @@ class CopilotExecuteRequest(BaseModel):
         "create_reminder",
         "complete_reminder",
         "update_student",
+        "send_pancake_message",
     ]
     payload: Dict[str, Any] = Field(default_factory=dict)
 
@@ -337,6 +353,49 @@ def _build_copilot_context(
                     )
                 )
 
+    # 2b. Hội thoại Pancake khớp SĐT + Kho tin nhắn mẫu (để gửi tin nhắn trực tiếp hoặc soạn nội dung)
+    if phones and (has_tab_access(user, "remind") or has_tab_access(user, "bot")):
+        conv_rows = (
+            db.query(FactLeadActivity, DimLead)
+            .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+            .filter(DimLead.phone_number.in_(phones))
+            .order_by(desc(FactLeadActivity.contacted_at), desc(FactLeadActivity.id))
+            .limit(8)
+            .all()
+        )
+        visible_convs = []
+        emp_name = (user.full_name or user.username).strip()
+        need_scope = not perms["is_admin"] and not has_tab_access(user, "bot") and (
+            has_tab_access(user, "remind") and get_module_scope(user, "remind") == "personal"
+        )
+        for act_row, lead_row in conv_rows:
+            if need_scope and not employee_matches_field(act_row.assigned_users, emp_name, {user.username}):
+                continue
+            visible_convs.append((act_row, lead_row))
+        if visible_convs:
+            conv_lines = []
+            for act_row, lead_row in visible_convs[:5]:
+                pname = resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id
+                purl = build_pancake_url(lead_row.page_id, act_row.conversation_id) or ""
+                conv_lines.append(
+                    f"- conversation_id={act_row.conversation_id} | page_id={lead_row.page_id} ({pname}) | "
+                    f"Khách: {lead_row.name or '(ẩn)'} | SĐT: {lead_row.phone_number} | Sale: {act_row.assigned_users or '-'} | Link: {purl}"
+                )
+            blocks.append("[HỘI THOẠI PANCAKE KHỚP SĐT]\n" + "\n".join(conv_lines))
+            tools_used.append("Hội thoại Pancake")
+
+    if has_tab_access(user, "message_templates") and any(
+        k in msg_lower for k in ("gửi tin", "nhắn", "tin nhắn", "mẫu", "soạn", "remind")
+    ):
+        tpls = get_message_templates(db)[:10]
+        if tpls:
+            tpl_lines = [
+                f"- [{t.get('category')}] {t.get('title')}: {(t.get('content') or '')[:260]}"
+                for t in tpls
+            ]
+            blocks.append("[KHO TIN NHẮN MẪU]\n" + "\n".join(tpl_lines))
+            tools_used.append("Kho tin nhắn mẫu")
+
     # 3. Tái sử dụng Live Data Context + RAG của hệ thống cho query/hỏi đáp
     if has_tab_access(user, "ai_assistant"):
         is_personal_ai = get_module_scope(user, "ai_assistant") == "personal"
@@ -527,6 +586,62 @@ def _resolve_target_owner(
     if not target:
         return None, None, "Không tìm thấy nhân sự được giao việc."
     return target[0], (target[1] or target[2]).strip(), None
+
+
+def _resolve_target_conversation(
+    db: Session,
+    user: AppUser,
+    conv_id: Optional[str],
+    sdt: Optional[str],
+) -> Tuple[Optional[Tuple[FactLeadActivity, DimLead]], Optional[str]]:
+    if not (has_tab_access(user, "remind") or has_tab_access(user, "bot")):
+        return None, "Bạn không có quyền gửi tin nhắn khách hàng."
+
+    rows: List[Tuple[FactLeadActivity, DimLead]] = []
+    if conv_id:
+        rows = (
+            db.query(FactLeadActivity, DimLead)
+            .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+            .filter(FactLeadActivity.conversation_id == str(conv_id).strip())
+            .limit(1)
+            .all()
+        )
+    if not rows and sdt:
+        phone = normalize_phone(sdt)
+        if phone:
+            rows = (
+                db.query(FactLeadActivity, DimLead)
+                .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+                .filter(DimLead.phone_number == phone)
+                .order_by(desc(FactLeadActivity.contacted_at), desc(FactLeadActivity.id))
+                .limit(10)
+                .all()
+            )
+    if not rows:
+        return None, "Không tìm thấy hội thoại Pancake của khách hàng này trong hệ thống."
+
+    perms = get_user_permissions(user)
+    emp_name = (user.full_name or user.username).strip()
+    need_scope = not perms["is_admin"] and not has_tab_access(user, "bot") and (
+        has_tab_access(user, "remind") and get_module_scope(user, "remind") == "personal"
+    )
+    eligible = [
+        (act_row, lead_row)
+        for act_row, lead_row in rows
+        if not need_scope or employee_matches_field(act_row.assigned_users, emp_name, {user.username})
+    ]
+    if not eligible:
+        return None, "Bạn chỉ được gửi tin nhắn cho khách hàng thuộc phạm vi cá nhân phụ trách."
+
+    # Ưu tiên hội thoại Zalo hoặc hội thoại tương tác gần nhất
+    eligible.sort(
+        key=lambda pair: (
+            1 if is_zalo_channel(pair[0].conversation_id, pair[1].page_id) else 0,
+            pair[0].contacted_at or datetime.min,
+        ),
+        reverse=True,
+    )
+    return eligible[0], None
 
 
 def _validate_and_enrich_action(
@@ -740,6 +855,40 @@ def _validate_and_enrich_action(
                 "student_name": row.ho_ten,
                 "phone": row.sdt,
                 "changes": changes,
+            },
+        }, None
+
+    if action_type == "send_pancake_message":
+        msg_text = str(payload.get("message") or "").strip()
+        if not msg_text:
+            return None, "Nội dung tin nhắn gửi khách không được để trống."
+        pair, err = _resolve_target_conversation(
+            db, user, payload.get("conversation_id"), payload.get("sdt")
+        )
+        if err or not pair:
+            return None, err
+        act_row, lead_row = pair
+        api_page_id = resolve_api_page_id(lead_row.page_id, act_row.conversation_id)
+        has_token = bool(get_token_for_page(api_page_id, act_row.conversation_id))
+        page_name = resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id
+        pancake_url = build_pancake_url(lead_row.page_id, act_row.conversation_id) or ""
+        return {
+            "type": "send_pancake_message",
+            "title": title or f"Gửi tin tới {lead_row.name or lead_row.phone_number} ({page_name})",
+            "payload": {
+                "conversation_id": act_row.conversation_id,
+                "page_id": lead_row.page_id,
+                "sdt": lead_row.phone_number or "",
+                "message": msg_text,
+            },
+            "preview": {
+                "student_name": lead_row.name or "(Khách hàng)",
+                "phone": lead_row.phone_number or "",
+                "page_name": page_name,
+                "conversation_id": act_row.conversation_id,
+                "pancake_url": pancake_url,
+                "message": msg_text,
+                "has_token": has_token,
             },
         }, None
 
@@ -1031,6 +1180,43 @@ def copilot_execute(
             "ok": True,
             "message": f"Đã cập nhật {changed_labels} cho học viên {db_row.ho_ten} ({phone}).",
             "data": {"deal_uid": db_row.deal_uid, "sdt": phone, "updated_fields": list(audit_after.keys())},
+        }
+
+    if req.action_type == "send_pancake_message":
+        msg_text = str(req.payload.get("message") or "").strip()
+        if not msg_text:
+            raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
+        if len(msg_text) > 3500:
+            raise HTTPException(status_code=400, detail="Nội dung tin nhắn vượt quá 3500 ký tự.")
+
+        pair, err = _resolve_target_conversation(
+            db, current_user, req.payload.get("conversation_id"), req.payload.get("sdt")
+        )
+        if err or not pair:
+            raise HTTPException(status_code=403 if "phạm vi" in (err or "") or "quyền" in (err or "") else 404, detail=err or "Không tìm thấy hội thoại.")
+
+        act_row, lead_row = pair
+        api_page_id = resolve_api_page_id(lead_row.page_id, act_row.conversation_id)
+        page_tok = get_token_for_page(api_page_id, act_row.conversation_id)
+        page_name = resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id
+        if not page_tok:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Chưa cấu hình Pancake Token cho kênh '{page_name}'. Vui lòng vào Bot Gửi Tin -> Cấu hình Token Pancake.",
+            )
+
+        client = PancakeClient(api_token=page_tok)
+        res = client.send_message(api_page_id, act_row.conversation_id, message=msg_text)
+        if not res.get("success"):
+            raise HTTPException(status_code=502, detail=res.get("message") or "Không thể gửi tin nhắn qua Pancake API.")
+
+        act_row.is_contacted = True
+        act_row.contacted_at = now_vn
+        db.commit()
+        return {
+            "ok": True,
+            "message": f"Đã gửi tin nhắn qua {page_name} tới {lead_row.name or lead_row.phone_number or act_row.conversation_id}.",
+            "data": {"conversation_id": act_row.conversation_id, "page_id": lead_row.page_id},
         }
 
     raise HTTPException(status_code=400, detail="Loại hành động không được hỗ trợ.")

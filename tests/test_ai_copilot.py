@@ -15,6 +15,8 @@ from database.models import (
     DailyChecklistItem,
     DealAuditLog,
     DealWin,
+    DimLead,
+    FactLeadActivity,
     SalesDeal,
     WorkReminder,
 )
@@ -23,6 +25,12 @@ from backend.ai_copilot import (
     _build_copilot_context,
     _validate_and_enrich_action,
     copilot_execute,
+)
+from backend.message_templates import (
+    MessageTemplateUpsertPayload,
+    delete_message_template,
+    get_message_templates,
+    upsert_message_template,
 )
 
 
@@ -327,10 +335,80 @@ def test_class_and_debt_context():
     print("test_class_and_debt_context PASSED")
 
 
+def test_message_templates_crud_and_copilot_send():
+    db = make_db()
+    admin, sale_a, sale_b, _, _, _ = seed_users_and_deals(db)
+
+    # 1. Kho mẫu mặc định tự seed + Sale A tạo mẫu mới + Sale B không được sửa/xóa mẫu của Sale A
+    tpls = get_message_templates(db)
+    assert len(tpls) >= 6
+    res_add = upsert_message_template(
+        MessageTemplateUpsertPayload(title="Mẫu test", category="Remind Lead", content="Chào {name}"),
+        current_user=sale_a,
+        db=db,
+    )
+    new_id = res_add["template"]["id"]
+    try:
+        upsert_message_template(
+            MessageTemplateUpsertPayload(id=new_id, title="Sửa lén", category="Khác", content="x"),
+            current_user=sale_b,
+            db=db,
+        )
+        raise AssertionError("Expected 403 for Sale B")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+    del_res = delete_message_template(new_id, current_user=admin, db=db)
+    assert del_res["ok"] is True
+
+    # 2. Copilot send_pancake_message: RBAC theo Sale phụ trách + gọi PancakeClient.send_message
+    lead = DimLead(customer_id="cust_1", name="Chị Lan", phone_number="0912345678", page_id="pzl_123")
+    db.add(lead)
+    db.flush()
+    act = FactLeadActivity(
+        lead_id=lead.id,
+        conversation_id="pzl_123_456",
+        assigned_users="Nguyễn Văn A",
+        is_contacted=False,
+    )
+    db.add(act)
+    db.commit()
+
+    with patch("backend.ai_copilot.get_token_for_page", return_value="tok_demo"):
+        # Sale B không phụ trách khách này -> bị chặn
+        p_block, e_block = _validate_and_enrich_action(
+            db,
+            sale_b,
+            {"type": "send_pancake_message", "payload": {"sdt": "0912345678", "message": "Chào chị Lan"}},
+        )
+        assert p_block is None and e_block is not None
+
+        # Sale A phụ trách -> hợp lệ
+        p_ok, e_ok = _validate_and_enrich_action(
+            db,
+            sale_a,
+            {"type": "send_pancake_message", "payload": {"sdt": "0912345678", "message": "Chào chị Lan"}},
+        )
+        assert e_ok is None and p_ok is not None and p_ok["preview"]["has_token"] is True
+
+        with patch("backend.ai_copilot.PancakeClient") as MockClient:
+            MockClient.return_value.send_message.return_value = {"success": True, "id": "m1"}
+            res_send = copilot_execute(
+                CopilotExecuteRequest(action_type="send_pancake_message", payload=p_ok["payload"]),
+                current_user=sale_a,
+                db=db,
+            )
+            assert res_send["ok"] is True
+            MockClient.return_value.send_message.assert_called_once()
+            db.refresh(act)
+            assert act.is_contacted is True
+    print("test_message_templates_crud_and_copilot_send PASSED")
+
+
 if __name__ == "__main__":
     test_whitelist_and_rbac_preview()
     test_execute_checklist_and_reminder()
     test_execute_update_student_syncs_and_audits()
     test_update_checklist_complete_reminder_and_assign_rbac()
     test_class_and_debt_context()
+    test_message_templates_crud_and_copilot_send()
     print("ALL AI COPILOT TESTS PASSED!")

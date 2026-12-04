@@ -37,6 +37,8 @@ import {
   saveTokenConfig,
   clearFailedBroadcastLogs,
   clearClientApiCache,
+  fetchMessageTemplates,
+  type MessageTemplateItem,
   type BroadcastOptions,
   type BroadcastRecipientItem,
   type BroadcastCampaignSummary,
@@ -49,6 +51,7 @@ import { getVnTodayStr, toSafeHttpUrl } from '../utils/format';
 import { showAppToast } from '../utils/toast';
 import { AccessibleModal } from './AccessibleModal';
 import { ErrorBanner } from './ErrorBanner';
+import { DRAFT_BROADCAST_TEMPLATE_KEY } from './MessageTemplatesDashboard';
 
 type AttachedBroadcastImage = BroadcastImageItem & {
   id: string;
@@ -161,6 +164,23 @@ export const BulkMessengerDashboard: React.FC = () => {
 
   // History State
   const [campaignSummaries, setCampaignSummaries] = useState<BroadcastCampaignSummary[]>([]);
+  const [savedTemplates, setSavedTemplates] = useState<MessageTemplateItem[]>([]);
+
+  useEffect(() => {
+    try {
+      const draft = localStorage.getItem(DRAFT_BROADCAST_TEMPLATE_KEY);
+      if (draft && draft.trim()) {
+        setTemplate(draft);
+        localStorage.removeItem(DRAFT_BROADCAST_TEMPLATE_KEY);
+        showAppToast('Đã nạp nội dung từ Kho tin nhắn mẫu.', 'success');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    fetchMessageTemplates()
+      .then((res) => setSavedTemplates(res.templates || []))
+      .catch(() => {});
+  }, []);
   const [historyLogs, setHistoryLogs] = useState<BroadcastHistoryItem[]>([]);
   const [selectedHistoryCampaign, setSelectedHistoryCampaign] = useState<string>('all');
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
@@ -1671,14 +1691,37 @@ export const BulkMessengerDashboard: React.FC = () => {
             {/* CỘT PHẢI: SOẠN NỘI DUNG, CHẾ ĐỘ GỬI & LIVE PREVIEW (5 Cột) */}
             <div className="lg:col-span-5 space-y-5">
               <div className="bg-white rounded-2xl border border-[#E5E7EB] p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-bold text-navy flex items-center gap-2">
                     <Send className="w-4 h-4 text-indigo-600" />
                     3. Soạn nội dung tin nhắn
                   </h3>
-                  <span className="text-[11px] text-gray-400 font-mono">
-                    {template.length} ký tự
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {savedTemplates.length > 0 && (
+                      <select
+                        aria-label="Chọn từ Kho tin nhắn mẫu"
+                        value=""
+                        onChange={(e) => {
+                          const picked = savedTemplates.find((t) => t.id === e.target.value);
+                          if (picked) {
+                            setTemplate(picked.content);
+                            showAppToast(`Đã áp dụng mẫu "${picked.title}"`, 'success');
+                          }
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-200 rounded-lg text-navy focus:outline-none focus:ring-2 focus:ring-eztech max-w-[200px]"
+                      >
+                        <option value="">Chọn từ Kho mẫu...</option>
+                        {savedTemplates.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            [{t.category}] {t.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <span className="text-[11px] text-gray-400 font-mono">
+                      {template.length} ký tự
+                    </span>
+                  </div>
                 </div>
 
                 {/* Danh sách biến động & Spintax chèn nhanh */}

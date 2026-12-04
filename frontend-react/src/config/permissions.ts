@@ -13,6 +13,7 @@ export type AppTabId =
   | 'remind'
   | 'deals'
   | 'bot'
+  | 'message_templates'
   | 'data_export'
   | 'add_friend'
   | 'gas_tool'
@@ -35,6 +36,7 @@ export const ALL_APP_TABS: AppTabId[] = [
   'class_list',
   'invoice',
   'bot',
+  'message_templates',
   'data_export',
   'add_friend',
   'ai_assistant',
@@ -47,6 +49,7 @@ export const CONSULTANT_TABS: AppTabId[] = [
   'remind',
   'deals',
   'gas_tool',
+  'message_templates',
   'ai_assistant',
   'invoice',
 ];
@@ -76,6 +79,7 @@ export const TAB_LABELS: Record<AppTabId, string> = {
   class_list: 'Danh sách lớp học',
   invoice: 'Xuất hoá đơn',
   bot: 'Bot Gửi Tin',
+  message_templates: 'Kho tin nhắn mẫu',
   data_export: 'Query & Xuất Excel',
   add_friend: 'Kết Bạn Tự Động',
   ai_assistant: 'Trợ Lý AI',
@@ -115,6 +119,7 @@ export const DEPARTMENT_PERMISSIONS: Record<DepartmentName, DepartmentPermission
     moduleScopes: {
       ...buildScopeMap(CONSULTANT_TABS, 'personal'),
       deals: 'all',
+      message_templates: 'all',
     },
     scopeSummary: 'Xem toàn bộ danh sách Deal Win; xem & thao tác trên dữ liệu cá nhân tại các trang nghiệp vụ khác.',
     badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
@@ -129,6 +134,7 @@ export const DEPARTMENT_PERMISSIONS: Record<DepartmentName, DepartmentPermission
       tiktok: 'all',
       ...buildScopeMap(CONSULTANT_TABS, 'personal'),
       deals: 'all',
+      message_templates: 'all',
     },
     scopeSummary: 'Xem toàn bộ dữ liệu tại các trang Marketing & Deal Win; chỉ xem dữ liệu cá nhân tại các trang nghiệp vụ Consultant.',
     badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',

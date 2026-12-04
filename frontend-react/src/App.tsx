@@ -5,7 +5,7 @@ import {
   RefreshCw, LayoutDashboard, Clock, Award, Bot, LogOut, KeyRound,
   Menu, X, Sparkles, Facebook, FileSpreadsheet, Receipt, ExternalLink,
   Wallet, Database, CheckCircle2, User, ChevronDown,
-  BarChart3, Briefcase, Cpu, GraduationCap, Newspaper, BookOpen
+  BarChart3, Briefcase, Cpu, GraduationCap, Newspaper, BookOpen, FileText
 } from 'lucide-react';
 import { KpiCard } from './components/KpiCard';
 import { TrendChart } from './components/TrendChart';
@@ -39,6 +39,7 @@ const WorkReportDashboard = lazy(() => import('./components/WorkReportDashboard'
 const RemindLeadTable = lazy(() => import('./components/RemindLeadTable').then((m) => ({ default: m.RemindLeadTable })));
 const DealWinDashboard = lazy(() => import('./components/DealWinDashboard').then((m) => ({ default: m.DealWinDashboard })));
 const BulkMessengerDashboard = lazy(() => import('./components/BulkMessengerDashboard').then((m) => ({ default: m.BulkMessengerDashboard })));
+const MessageTemplatesDashboard = lazy(() => import('./components/MessageTemplatesDashboard').then((m) => ({ default: m.MessageTemplatesDashboard })));
 const AutoAddFriendDashboard = lazy(() => import('./components/AutoAddFriendDashboard').then((m) => ({ default: m.AutoAddFriendDashboard })));
 const AppScriptTool = lazy(() => import('./components/AppScriptTool').then((m) => ({ default: m.AppScriptTool })));
 const ClassListDashboard = lazy(() => import('./components/ClassListDashboard').then((m) => ({ default: m.ClassListDashboard })));
@@ -63,7 +64,7 @@ type TabId = AppTabId | 'profile';
 
 const VALID_TABS = new Set<TabId>([
   'overview', 'facebook', 'tiktok', 'bulletin', 'work_report', 'remind',
-  'deals', 'bot', 'data_export', 'add_friend', 'gas_tool', 'class_list',
+  'deals', 'bot', 'message_templates', 'data_export', 'add_friend', 'gas_tool', 'class_list',
   'invoice', 'ai_assistant', 'btvn_grader', 'profile',
 ]);
 
@@ -76,6 +77,7 @@ const TAB_TITLES: Record<TabId, string> = {
   remind: 'Chăm sóc Lead (Remind)',
   deals: 'Học viên Chốt (Deal Win)',
   bot: 'Bot Gửi Tin Nhắn Tự Động',
+  message_templates: 'Kho Tin Nhắn Mẫu',
   data_export: 'Query & Kết Xuất Dữ Liệu Excel',
   add_friend: 'Kết Bạn Zalo Tự Động (Pancake)',
   gas_tool: 'Nhập Deal & Quản lý Công Nợ',
@@ -185,6 +187,7 @@ const NAV_GROUPS: NavGroupConfig[] = [
     icon: Cpu,
     items: [
       { id: 'bot', label: 'Bot Gửi Tin', icon: Bot },
+      { id: 'message_templates', label: 'Kho tin nhắn mẫu', icon: FileText },
       { id: 'add_friend', label: 'Kết Bạn Tự Động', icon: UserPlus },
       { id: 'data_export', label: 'Query & Xuất Excel', icon: Database },
     ],
@@ -1140,6 +1143,13 @@ function App() {
                   <RemindLeadTable pagesList={pagesList} zaloPages={zaloPages} />
                 ) : effectiveTab === 'bot' && canAccessTab(currentUser, 'bot') ? (
                   <BulkMessengerDashboard />
+                ) : effectiveTab === 'message_templates' && canAccessTab(currentUser, 'message_templates') ? (
+                  <MessageTemplatesDashboard
+                    currentUser={currentUser}
+                    isAdmin={userPerms.isAdmin}
+                    canUseBroadcast={canAccessTab(currentUser, 'bot')}
+                    onUseInBroadcast={() => setActiveTab('bot')}
+                  />
                 ) : effectiveTab === 'data_export' && canAccessTab(currentUser, 'data_export') ? (
                   <DataExportDashboard />
                 ) : effectiveTab === 'add_friend' && canAccessTab(currentUser, 'add_friend') ? (

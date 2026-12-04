@@ -82,6 +82,7 @@ from backend.work_report import router as work_report_router, clear_work_report_
 from backend.add_friend import router as add_friend_router, clear_add_friend_cache
 from backend.ai_rag import router as ai_rag_router, clear_ai_knowledge_cache
 from backend.ai_copilot import router as ai_copilot_router
+from backend.message_templates import router as message_templates_router
 from backend.data_export import router as data_export_router, clear_data_export_cache
 from backend.btvn_router import router as btvn_router
 from backend.bulletin import router as bulletin_router
@@ -98,6 +99,7 @@ app.include_router(tiktok_router, dependencies=[Depends(require_tab_access("tikt
 app.include_router(work_report_router, dependencies=[Depends(require_tab_access("work_report"))])
 app.include_router(ai_rag_router)
 app.include_router(ai_copilot_router)
+app.include_router(message_templates_router)
 app.include_router(data_export_router, dependencies=[Depends(require_tab_access("data_export"))])
 app.include_router(btvn_router, dependencies=[Depends(require_tab_access("btvn_grader"))])
 app.include_router(bulletin_router)
