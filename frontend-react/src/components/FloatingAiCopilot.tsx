@@ -8,6 +8,7 @@ import {
   Bell,
   UserCheck,
   Check,
+  Copy,
   AlertCircle,
   Loader2,
   ArrowRight,
@@ -35,13 +36,13 @@ interface CopilotTurn {
 }
 
 const QUICK_PROMPTS = [
-  'Hôm nay tôi có checklist công việc nào chưa xong?',
+  'Sáng nay tôi cần xử lý những việc gì?',
   'Lên checklist hôm nay: kiểm tra lead mới, gọi lại khách nóng, cập nhật công nợ',
-  'Tra cứu thông tin học viên SĐT 09',
+  'Lớp K18 hiện có những ai, ai đang còn nợ học phí?',
 ];
 
 const renderInline = (text: string): React.ReactNode[] => {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)]+)/g);
   return parts.map((p, idx) => {
     if (p.startsWith('**') && p.endsWith('**') && p.length > 4) {
       return (
@@ -55,6 +56,19 @@ const renderInline = (text: string): React.ReactNode[] => {
         <code key={idx} className="px-1 py-0.5 rounded bg-slate-200/70 text-[11px] font-mono text-navy">
           {p.slice(1, -1)}
         </code>
+      );
+    }
+    if (/^https?:\/\//.test(p)) {
+      return (
+        <a
+          key={idx}
+          href={p}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-eztech hover:underline font-medium break-all"
+        >
+          {p}
+        </a>
       );
     }
     return <React.Fragment key={idx}>{p}</React.Fragment>;
@@ -92,6 +106,17 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopy = async (text: string, id: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
+    } catch {
+      showAppToast('Không thể sao chép tự động.', 'error');
+    }
+  };
 
   const formRef = useRef<HTMLFormElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -204,8 +229,12 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
   };
 
   const renderActionIcon = (type: CopilotProposedAction['type']) => {
-    if (type === 'create_checklist') return <CheckSquare className="w-3.5 h-3.5 text-eztech shrink-0" />;
-    if (type === 'create_reminder') return <Bell className="w-3.5 h-3.5 text-amber-600 shrink-0" />;
+    if (type === 'create_checklist' || type === 'update_checklist') {
+      return <CheckSquare className="w-3.5 h-3.5 text-eztech shrink-0" />;
+    }
+    if (type === 'create_reminder' || type === 'complete_reminder') {
+      return <Bell className="w-3.5 h-3.5 text-amber-600 shrink-0" />;
+    }
     return <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />;
   };
 
@@ -306,7 +335,27 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                           : 'bg-slate-50 border border-slate-200/80 rounded-tl-md'
                       }`}
                     >
-                      {isUser ? turn.content : <CopilotText content={turn.content} />}
+                      {isUser ? (
+                        turn.content
+                      ) : (
+                        <>
+                          <CopilotText content={turn.content} />
+                          <div className="mt-2 pt-1.5 border-t border-slate-200/70 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(turn.content, turn.id)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors cursor-pointer ${
+                                copiedId === turn.id
+                                  ? 'text-emerald-700 bg-emerald-50'
+                                  : 'text-slate-400 hover:text-navy hover:bg-slate-200/70'
+                              }`}
+                            >
+                              {copiedId === turn.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                              <span>{copiedId === turn.id ? 'Đã chép' : 'Sao chép'}</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* Thẻ xác nhận hành động (Human-in-the-loop) */}
@@ -319,11 +368,10 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
 
                         {act.type === 'create_checklist' && act.preview?.items && (
                           <div className="space-y-1 text-[11.5px] text-slate-600 bg-slate-50 rounded-lg p-2.5">
-                            {act.preview.date && (
-                              <div className="text-[11px] font-semibold text-eztech mb-1">
-                                Ngày: {act.preview.date}
-                              </div>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-eztech mb-1">
+                              {act.preview.date && <span>Ngày: {act.preview.date}</span>}
+                              {act.preview.assignee_name && <span>• Giao cho: {act.preview.assignee_name}</span>}
+                            </div>
                             {act.preview.items.map((it, idx) => (
                               <div key={idx} className="flex items-start gap-1.5">
                                 <span className="text-eztech font-bold">•</span>
@@ -333,8 +381,40 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                           </div>
                         )}
 
-                        {act.type === 'create_reminder' && act.preview && (
+                        {act.type === 'update_checklist' && act.preview && (
+                          <div className="space-y-1 text-[11.5px] text-slate-600 bg-slate-50 rounded-lg p-2.5">
+                            {act.preview.done_items && act.preview.done_items.length > 0 && (
+                              <div className="space-y-0.5">
+                                <div className="text-[11px] font-semibold text-emerald-700">Đánh dấu hoàn thành:</div>
+                                {act.preview.done_items.map((it, idx) => (
+                                  <div key={idx} className="flex items-center gap-1.5">
+                                    <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+                                    <span>{it}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {act.preview.add_items && act.preview.add_items.length > 0 && (
+                              <div className="space-y-0.5 pt-1">
+                                <div className="text-[11px] font-semibold text-eztech">Thêm đầu việc:</div>
+                                {act.preview.add_items.map((it, idx) => (
+                                  <div key={idx} className="flex items-start gap-1.5">
+                                    <span className="text-eztech font-bold">+</span>
+                                    <span>{it}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {(act.type === 'create_reminder' || act.type === 'complete_reminder') && act.preview && (
                           <div className="text-[11.5px] text-slate-600 bg-slate-50 rounded-lg p-2.5 space-y-1">
+                            {act.preview.assignee_name && (
+                              <div className="text-[11px] font-semibold text-eztech">
+                                Giao cho: {act.preview.assignee_name}
+                              </div>
+                            )}
                             <div>
                               <span className="font-semibold text-navy">Thời gian:</span> {act.preview.remind_at}
                             </div>

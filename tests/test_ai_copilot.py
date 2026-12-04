@@ -20,6 +20,7 @@ from database.models import (
 )
 from backend.ai_copilot import (
     CopilotExecuteRequest,
+    _build_copilot_context,
     _validate_and_enrich_action,
     copilot_execute,
 )
@@ -238,8 +239,98 @@ def test_execute_update_student_syncs_and_audits():
     print("test_execute_update_student_syncs_and_audits PASSED")
 
 
+def test_update_checklist_complete_reminder_and_assign_rbac():
+    db = make_db()
+    admin, sale_a, sale_b, _, _, _ = seed_users_and_deals(db)
+
+    # 1. Non-admin không được giao checklist cho người khác
+    act_block, err_block = _validate_and_enrich_action(
+        db,
+        sale_a,
+        {
+            "type": "create_checklist",
+            "payload": {"title": "Giao cho B", "items": ["Việc 1"], "owner_user_id": sale_b.id},
+        },
+    )
+    assert act_block is None and err_block is not None and "Admin" in err_block
+
+    # 2. Admin giao checklist cho Sale A
+    res_assign = copilot_execute(
+        CopilotExecuteRequest(
+            action_type="create_checklist",
+            payload={"title": "Checklist Admin giao", "items": ["Gọi 5 lead", "Check bill"], "owner_user_id": sale_a.id},
+        ),
+        current_user=admin,
+        db=db,
+    )
+    assert res_assign["ok"] is True
+    cl_id = res_assign["data"]["checklist_id"]
+    cl_items = db.query(DailyChecklistItem).filter(DailyChecklistItem.checklist_id == cl_id).order_by(DailyChecklistItem.id).all()
+    assert len(cl_items) == 2 and all(it.is_assigned for it in cl_items)
+
+    # 3. Sale A tick xong 1 việc & thêm 1 việc mới qua update_checklist
+    res_upd = copilot_execute(
+        CopilotExecuteRequest(
+            action_type="update_checklist",
+            payload={"checklist_id": cl_id, "done_item_ids": [cl_items[0].id], "add_items": ["Gửi link K18"]},
+        ),
+        current_user=sale_a,
+        db=db,
+    )
+    assert res_upd["ok"] is True
+    db.refresh(cl_items[0])
+    assert cl_items[0].is_done is True
+    assert db.query(DailyChecklistItem).filter(DailyChecklistItem.checklist_id == cl_id).count() == 3
+
+    # 4. Complete reminder & chặn Sale B hoàn thành reminder của Sale A
+    with patch("backend.ai_copilot.invalidate_exact_reminder_cache"):
+        r_rem = copilot_execute(
+            CopilotExecuteRequest(
+                action_type="create_reminder",
+                payload={"title": "Nhắc Sale A 15h", "remind_at": "2026-12-04 15:00", "owner_user_id": sale_a.id},
+            ),
+            current_user=admin,
+            db=db,
+        )
+        rem_id = r_rem["data"]["reminder_id"]
+        try:
+            copilot_execute(
+                CopilotExecuteRequest(action_type="complete_reminder", payload={"reminder_id": rem_id}),
+                current_user=sale_b,
+                db=db,
+            )
+            raise AssertionError("Expected 403 for Sale B")
+        except HTTPException as exc:
+            assert exc.status_code == 403
+
+        r_done = copilot_execute(
+            CopilotExecuteRequest(action_type="complete_reminder", payload={"reminder_id": rem_id}),
+            current_user=sale_a,
+            db=db,
+        )
+        assert r_done["ok"] is True
+        assert db.query(WorkReminder).filter(WorkReminder.id == rem_id).first().status == "completed"
+    print("test_update_checklist_complete_reminder_and_assign_rbac PASSED")
+
+
+def test_class_and_debt_context():
+    db = make_db()
+    admin, sale_a, _, _, _, _ = seed_users_and_deals(db)
+    with patch("backend.ai_copilot.build_live_data_context", return_value=("", [])), patch(
+        "backend.ai_copilot.retrieve_relevant_chunks", return_value=[]
+    ):
+        ctx_cls, tools_cls = _build_copilot_context(db, sale_a, "Lớp K17 có ai đang còn nợ không?", "gas_tool")
+        assert "LỚP K17" in ctx_cls and "0912345678" in ctx_cls and "Lớp K17" in tools_cls
+
+        ctx_adm, _ = _build_copilot_context(db, admin, "Giao checklist hôm nay cho Nguyễn Văn A", "bulletin")
+        assert "DANH SÁCH NHÂN SỰ" in ctx_adm and f"owner_user_id={sale_a.id}" in ctx_adm
+    print("test_class_and_debt_context PASSED")
+
+
 if __name__ == "__main__":
     test_whitelist_and_rbac_preview()
     test_execute_checklist_and_reminder()
     test_execute_update_student_syncs_and_audits()
+    test_update_checklist_complete_reminder_and_assign_rbac()
+    test_class_and_debt_context()
     print("ALL AI COPILOT TESTS PASSED!")

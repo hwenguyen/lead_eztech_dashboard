@@ -82,17 +82,19 @@ DEAL_WIN_SYNC_MAP: Dict[str, Any] = {
 
 COPILOT_SYSTEM_PROMPT = """Bạn là Trợ lý AI Copilot tích hợp ngay trên EzTech Dashboard.
 Nhiệm vụ của bạn là hỗ trợ nhân sự:
-1. Tra cứu & hỏi đáp nhanh dựa trên dữ liệu hệ thống được cung cấp (học viên, SĐT đa page, KPI, checklist hôm nay, tài liệu RAG). Không bịa số liệu không có trong ngữ cảnh.
+1. Tra cứu & hỏi đáp nhanh dựa trên dữ liệu hệ thống được cung cấp (học viên theo SĐT/tên/lớp học, SĐT đa page kèm link Pancake, công nợ `con_no > 0`, KPI, checklist & nhắc hẹn hôm nay, tài liệu RAG). Không bịa số liệu không có trong ngữ cảnh. Khi có Link Pancake trong ngữ cảnh, hãy đưa nguyên URL đó để nhân sự bấm mở trực tiếp.
 2. Đề xuất hành động khi nhân sự yêu cầu:
-   - `create_checklist`: Lên danh sách đầu việc (checklist công việc trong ngày).
-   - `create_reminder`: Đặt lịch nhắc việc có ngày giờ cụ thể.
-   - `update_student`: Cập nhật thông tin học viên đã có trong hệ thống (`ho_ten`, `email`, `nam_sinh`, `dia_chi`, `linh_vuc`, `chuc_vu`, `ky_vong`, `lop`, `chuong_trinh`, `nhom_cs`, `zalo`, `trang_thai`, `note`). TUYỆT ĐỐI KHÔNG đề xuất sửa tiền (`da_thu`, `phai_thu`, `tong_tien`) hoặc xóa deal — nếu người dùng yêu cầu sửa tiền/xóa, hãy từ chối lịch sự và hướng dẫn vào tab Nhập Deal.
+   - `create_checklist`: Tạo mới checklist công việc trong ngày (Admin có thể truyền `owner_user_id` để giao cho nhân sự trong `[DANH SÁCH NHÂN SỰ]`).
+   - `update_checklist`: Tick hoàn thành đầu việc (`done_item_ids`) và/hoặc thêm đầu việc mới (`add_items`) vào checklist đã có (`checklist_id`).
+   - `create_reminder`: Đặt lịch nhắc việc có ngày giờ cụ thể (Admin có thể truyền `owner_user_id`).
+   - `complete_reminder`: Đánh dấu đã xong 1 nhắc hẹn (`reminder_id`).
+   - `update_student`: Cập nhật thông tin học viên đã có (`ho_ten`, `email`, `nam_sinh`, `dia_chi`, `linh_vuc`, `chuc_vu`, `ky_vong`, `lop`, `chuong_trinh`, `nhom_cs`, `zalo`, `trang_thai`, `note`). TUYỆT ĐỐI KHÔNG đề xuất sửa tiền (`da_thu`, `phai_thu`, `tong_tien`) hoặc xóa deal — nếu người dùng yêu cầu sửa tiền/xóa, hãy từ chối lịch sự và hướng dẫn vào tab Nhập Deal.
 
 BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown) theo đúng schema:
 {
-  "reply": "Câu trả lời tiếng Việt ngắn gọn, rõ ràng, dễ đọc (hỗ trợ **in đậm** và gạch đầu dòng -).",
+  "reply": "Câu trả lời tiếng Việt ngắn gọn, rõ ràng, dễ đọc (hỗ trợ **in đậm**, gạch đầu dòng - và URL đầy đủ).",
   "proposed_action": null | {
-    "type": "create_checklist" | "create_reminder" | "update_student",
+    "type": "create_checklist" | "update_checklist" | "create_reminder" | "complete_reminder" | "update_student",
     "title": "Tiêu đề ngắn gọn cho thẻ xác nhận",
     "payload": { ... }
   }
@@ -100,14 +102,18 @@ BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown) the
 
 Quy định `payload` theo từng `type`:
 - `create_checklist`:
-  { "title": "Tên checklist", "checklist_date": "YYYY-MM-DD", "items": ["Việc 1", "Việc 2"], "is_recurring_daily": false }
+  { "title": "Tên checklist", "checklist_date": "YYYY-MM-DD", "items": ["Việc 1", "Việc 2"], "is_recurring_daily": false, "owner_user_id": null }
+- `update_checklist`:
+  { "checklist_id": 123, "done_item_ids": [456], "add_items": ["Việc mới"] }
 - `create_reminder`:
-  { "title": "Nội dung nhắc", "description": "Mô tả thêm hoặc rỗng", "remind_at": "YYYY-MM-DD HH:MM", "priority": "normal" }
+  { "title": "Nội dung nhắc", "description": "Mô tả thêm hoặc rỗng", "remind_at": "YYYY-MM-DD HH:MM", "priority": "normal", "owner_user_id": null }
+- `complete_reminder`:
+  { "reminder_id": 789 }
 - `update_student`:
   { "deal_uid": "deal_uid chính xác từ ngữ cảnh (hoặc để trống nếu chỉ có sdt)", "sdt": "SĐT chuẩn 10 số", "updates": { "<tên_trường>": "<giá_trị_mới>" } }
 
 Quy tắc quan trọng:
-- Chỉ trả `proposed_action` khi người dùng THỰC SỰ yêu cầu tạo/cập nhật. Nếu người dùng chỉ hỏi/tra cứu thì `proposed_action` PHẢI là `null`.
+- Chỉ trả `proposed_action` khi người dùng THỰC SỰ yêu cầu tạo/cập nhật/đánh dấu xong. Nếu người dùng chỉ hỏi/tra cứu thì `proposed_action` PHẢI là `null`.
 - Khi trả về `proposed_action` (bất kỳ loại nào), dữ liệu CHƯA được lưu cho tới khi nhân sự bấm nút **Xác nhận** trên giao diện. Do đó trong `reply` TUYỆT ĐỐI KHÔNG nói "Đã tạo xong" hay "Đã cập nhật xong" như thể đã lưu rồi — hãy nói ngắn gọn "Mình đã soạn sẵn ..., bạn kiểm tra và bấm **Xác nhận** bên dưới để lưu nhé."
 - Với `create_checklist`, nếu người dùng yêu cầu lên checklist mà chưa liệt kê chi tiết từng đầu việc, vẫn chủ động đề xuất 3-5 đầu việc phù hợp với ngữ cảnh công việc/vai trò trong `items` để hiện thẻ xác nhận cho họ bấm lưu.
 - Với `update_student`, chỉ đề xuất khi xác định rõ đúng học viên từ ngữ cảnh; nếu thiếu SĐT/tên rõ ràng hoặc khớp nhiều học viên mơ hồ, để `proposed_action: null` và hỏi lại cho chính xác.
@@ -126,7 +132,13 @@ class CopilotChatRequest(BaseModel):
 
 
 class CopilotExecuteRequest(BaseModel):
-    action_type: Literal["create_checklist", "create_reminder", "update_student"]
+    action_type: Literal[
+        "create_checklist",
+        "update_checklist",
+        "create_reminder",
+        "complete_reminder",
+        "update_student",
+    ]
     payload: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -186,9 +198,10 @@ def _build_copilot_context(
     msg_lower = message.lower()
     phones = _extract_phones(message)
 
-    # 1. Tra cứu học viên (SalesDeal) theo SĐT hoặc từ khóa tên
+    # 1. Tra cứu học viên (SalesDeal) theo SĐT, tên, lớp học hoặc danh sách còn nợ
     if has_tab_access(user, "gas_tool"):
         matched_deals: List[SalesDeal] = []
+        class_match = re.search(r"\b([Kk]\d{1,3}[A-Za-z0-9\-]*)\b", message)
         if phones:
             matched_deals = (
                 db.query(SalesDeal)
@@ -197,9 +210,35 @@ def _build_copilot_context(
                 .limit(6)
                 .all()
             )
+        elif class_match:
+            cls_code = class_match.group(1).upper()
+            cls_rows = (
+                db.query(SalesDeal)
+                .filter(_active_sales_filter(), SalesDeal.lop.ilike(f"%{cls_code}%"))
+                .order_by(desc(SalesDeal.ngay_thu), desc(SalesDeal.id))
+                .limit(30)
+                .all()
+            )
+            visible_cls = [r for r in cls_rows if _can_see_deal_row(r, user)]
+            if visible_cls:
+                debt_cnt = sum(1 for r in visible_cls if int(r.con_no or 0) > 0)
+                no_group_cnt = sum(1 for r in visible_cls if not (r.nhom_cs or "").strip())
+                lines = [
+                    f"- {r.ho_ten} | SĐT: {r.sdt} | Lớp: {r.lop} | Nhóm CS: {r.nhom_cs or '(chưa có)'} | "
+                    f"Đã thu: {int(r.da_thu or 0):,}đ | Còn nợ: {int(r.con_no or 0):,}đ | NV CS: {r.nv_cs or '-'}"
+                    for r in visible_cls[:15]
+                ]
+                blocks.append(
+                    f"[DANH SÁCH HỌC VIÊN LỚP {cls_code} (hiển thị {min(len(visible_cls), 15)}/{len(visible_cls)} | "
+                    f"Còn nợ: {debt_cnt} | Chưa có nhóm CS: {no_group_cnt})]\n" + "\n".join(lines)
+                )
+                tools_used.append(f"Lớp {cls_code}")
         elif any(k in msg_lower for k in ("học viên", "hv ", "cập nhật", "sửa", "đổi lớp", "chuyển lớp", "công nợ", "deal")):
-            # Tìm ứng viên tên có ít nhất 2 từ viết hoa hoặc sau từ khóa "học viên"/"hv"
-            name_m = re.search(r"(?:học viên|hv|anh|chị|bạn)\s+([A-ZÀ-Ỹa-zà-ỹ\s]{3,40}?)(?:\s+(?:sang|vào|thành|lớp|email|note|ghi chú|sđt|sdt|,|\.)|$)", message, flags=re.IGNORECASE)
+            name_m = re.search(
+                r"(?:học viên|hv|anh|chị|bạn)\s+([A-ZÀ-Ỹa-zà-ỹ\s]{3,40}?)(?:\s+(?:sang|vào|thành|lớp|email|note|ghi chú|sđt|sdt|,|\.)|$)",
+                message,
+                flags=re.IGNORECASE,
+            )
             if name_m:
                 cand = name_m.group(1).strip()
                 if len(cand) >= 3:
@@ -219,10 +258,34 @@ def _build_copilot_context(
             )
             tools_used.append("Hồ sơ Học viên")
 
-    # 2. Tóm tắt checklist hôm nay của nhân sự nếu câu hỏi liên quan
-    if has_tab_access(user, "bulletin") and any(
-        k in msg_lower for k in ("checklist", "check list", "công việc", "việc hôm nay", "nhắc việc", "nhắc hẹn", "việc cần làm", "task")
-    ):
+        if any(k in msg_lower for k in ("công nợ", "còn nợ", "đòi nợ", "nợ học phí", "hôm nay", "làm gì", "cần xử lý")):
+            debt_rows = (
+                db.query(SalesDeal)
+                .filter(_active_sales_filter(), SalesDeal.con_no > 0)
+                .order_by(desc(SalesDeal.con_no), desc(SalesDeal.ngay_thu))
+                .limit(20)
+                .all()
+            )
+            visible_debt = [r for r in debt_rows if _can_see_deal_row(r, user)][:8]
+            if visible_debt:
+                blocks.append(
+                    "[HỌC VIÊN ĐANG CÒN NỢ HỌC PHÍ]\n"
+                    + "\n".join(
+                        f"- {r.ho_ten} ({r.sdt}) | Lớp: {r.lop or '-'} | Còn nợ: {int(r.con_no or 0):,}đ | NV CS: {r.nv_cs or '-'}"
+                        for r in visible_debt
+                    )
+                )
+                tools_used.append("Công nợ học viên")
+
+    # 2. Tóm tắt Checklist hôm nay + Nhắc hẹn đang chờ (WorkReminder) + danh sách nhân sự (nếu Admin)
+    is_task_query = any(
+        k in msg_lower
+        for k in (
+            "checklist", "check list", "công việc", "việc", "hôm nay", "làm gì",
+            "nhắc", "task", "đánh dấu", "xong", "hoàn thành", "thêm", "giao",
+        )
+    )
+    if has_tab_access(user, "bulletin") and is_task_query:
         cls = (
             db.query(DailyChecklist)
             .options(joinedload(DailyChecklist.items))
@@ -240,11 +303,39 @@ def _build_copilot_context(
             for c in cls:
                 done_cnt = sum(1 for it in c.items if it.is_done)
                 items_str = "; ".join(
-                    f"[{'x' if it.is_done else ' '}] {it.content}" for it in c.items[:8]
+                    f"[id={it.id}][{'x' if it.is_done else ' '}] {it.content}" for it in c.items[:12]
                 )
-                lines.append(f"- {c.title} ({done_cnt}/{len(c.items)} xong): {items_str}")
+                lines.append(f"- [cl_id={c.id}] {c.title} ({done_cnt}/{len(c.items)} xong): {items_str}")
             blocks.append(f"[CHECKLIST HÔM NAY ({today_str}) CỦA BẠN]\n" + "\n".join(lines))
             tools_used.append("Checklist hôm nay")
+
+        rem_q = db.query(WorkReminder).filter(WorkReminder.status == "pending")
+        if not perms["is_admin"]:
+            rem_q = rem_q.filter(WorkReminder.owner_user_id == user.id)
+        pending_rems = rem_q.order_by(WorkReminder.remind_at.asc()).limit(8).all()
+        if pending_rems:
+            rem_lines = [
+                f"- [rem_id={r.id}] {r.title} | Lúc: {r.remind_at.strftime('%Y-%m-%d %H:%M') if r.remind_at else r.due_date} | Ưu tiên: {r.priority}"
+                for r in pending_rems
+            ]
+            blocks.append("[NHẮC HẸN ĐANG CHỜ (WORK REMINDERS)]\n" + "\n".join(rem_lines))
+            tools_used.append("Nhắc hẹn")
+
+        if perms["is_admin"] and any(k in msg_lower for k in ("giao", "cho ", "nhắc ", "checklist")):
+            staff_rows = (
+                db.query(AppUser.id, AppUser.full_name, AppUser.username, AppUser.department)
+                .filter(AppUser.is_active == True)
+                .order_by(AppUser.id.asc())
+                .all()
+            )
+            if staff_rows:
+                blocks.append(
+                    "[DANH SÁCH NHÂN SỰ (CHỈ ADMIN MỚI ĐƯỢC GIAO VIỆC)] (id | tên | phòng ban)\n"
+                    + "\n".join(
+                        f"- owner_user_id={uid} | {(fn or un).strip()} ({un}) | {dept or '-'}"
+                        for uid, fn, un, dept in staff_rows
+                    )
+                )
 
     # 3. Tái sử dụng Live Data Context + RAG của hệ thống cho query/hỏi đáp
     if has_tab_access(user, "ai_assistant"):
@@ -412,6 +503,32 @@ def _resolve_target_student(
     return None
 
 
+def _resolve_target_owner(
+    db: Session,
+    current_user: AppUser,
+    raw_owner_id: Any,
+) -> Tuple[Optional[int], Optional[str], Optional[str]]:
+    """Trả về (owner_user_id, owner_display_name, error_msg). Chỉ Admin mới được giao cho người khác."""
+    if raw_owner_id in (None, "", 0, "0"):
+        return current_user.id, None, None
+    try:
+        target_id = int(raw_owner_id)
+    except (TypeError, ValueError):
+        return None, None, "ID nhân sự không hợp lệ."
+    if target_id == current_user.id:
+        return current_user.id, None, None
+    if not get_user_permissions(current_user)["is_admin"]:
+        return None, None, "Chỉ Admin mới có quyền giao checklist/nhắc việc cho nhân sự khác."
+    target = (
+        db.query(AppUser.id, AppUser.full_name, AppUser.username)
+        .filter(AppUser.id == target_id, AppUser.is_active == True)
+        .first()
+    )
+    if not target:
+        return None, None, "Không tìm thấy nhân sự được giao việc."
+    return target[0], (target[1] or target[2]).strip(), None
+
+
 def _validate_and_enrich_action(
     db: Session,
     user: AppUser,
@@ -424,34 +541,108 @@ def _validate_and_enrich_action(
     action_type = str(raw_action.get("type") or "").strip()
     payload = raw_action.get("payload") if isinstance(raw_action.get("payload"), dict) else {}
     title = str(raw_action.get("title") or "").strip()
+    is_admin = get_user_permissions(user)["is_admin"]
 
     if action_type == "create_checklist":
         if not has_tab_access(user, "bulletin"):
             return None, "Bạn không có quyền truy cập Bảng tin & Công việc để tạo checklist."
+        owner_id, owner_name, owner_err = _resolve_target_owner(db, user, payload.get("owner_user_id"))
+        if owner_err:
+            return None, owner_err
         cl_title = str(payload.get("title") or title or "Checklist công việc").strip()
         items = _extract_checklist_items(payload, raw_action)
         if not items:
             return None, None
         date_str = _normalize_date_str(payload.get("checklist_date"))
-        clean_payload = {
+        clean_payload: Dict[str, Any] = {
             "title": cl_title,
             "checklist_date": date_str,
             "items": items,
             "is_recurring_daily": bool(payload.get("is_recurring_daily", False)),
+            "owner_user_id": owner_id,
         }
         return {
             "type": "create_checklist",
-            "title": title or f"Tạo checklist: {cl_title}",
+            "title": title or (f"Giao checklist cho {owner_name}: {cl_title}" if owner_name else f"Tạo checklist: {cl_title}"),
             "payload": clean_payload,
             "preview": {
                 "date": date_str,
                 "items": items,
+                "assignee_name": owner_name,
+            },
+        }, None
+
+    if action_type == "update_checklist":
+        if not has_tab_access(user, "bulletin"):
+            return None, "Bạn không có quyền truy cập Bảng tin & Công việc."
+        cl_id = payload.get("checklist_id")
+        cl = None
+        if cl_id:
+            try:
+                cl = (
+                    db.query(DailyChecklist)
+                    .options(joinedload(DailyChecklist.items))
+                    .filter(DailyChecklist.id == int(cl_id), DailyChecklist.is_deleted == False)
+                    .first()
+                )
+            except (TypeError, ValueError):
+                cl = None
+        if not cl:
+            cl = (
+                db.query(DailyChecklist)
+                .options(joinedload(DailyChecklist.items))
+                .filter(
+                    DailyChecklist.owner_user_id == user.id,
+                    DailyChecklist.checklist_date == get_vn_now().strftime("%Y-%m-%d"),
+                    DailyChecklist.is_deleted == False,
+                )
+                .order_by(desc(DailyChecklist.id))
+                .first()
+            )
+        if not cl:
+            return None, "Không tìm thấy checklist cần cập nhật."
+        if cl.owner_user_id != user.id and not is_admin:
+            return None, "Bạn chỉ được cập nhật checklist của chính mình."
+
+        raw_done_ids = payload.get("done_item_ids") or []
+        done_ids: List[int] = []
+        done_labels: List[str] = []
+        item_map = {it.id: it for it in cl.items}
+        for rid in raw_done_ids:
+            try:
+                iid = int(rid)
+            except (TypeError, ValueError):
+                continue
+            it = item_map.get(iid)
+            if it and not it.is_done and iid not in done_ids:
+                done_ids.append(iid)
+                done_labels.append(it.content)
+
+        add_items = [str(x).strip() for x in (payload.get("add_items") or []) if str(x).strip()][:15]
+        if not done_ids and not add_items:
+            return None, None
+
+        return {
+            "type": "update_checklist",
+            "title": title or f"Cập nhật checklist: {cl.title}",
+            "payload": {
+                "checklist_id": cl.id,
+                "done_item_ids": done_ids,
+                "add_items": add_items,
+            },
+            "preview": {
+                "checklist_title": cl.title,
+                "done_items": done_labels,
+                "add_items": add_items,
             },
         }, None
 
     if action_type == "create_reminder":
         if not has_tab_access(user, "bulletin"):
             return None, "Bạn không có quyền truy cập Bảng tin & Công việc để tạo nhắc hẹn."
+        owner_id, owner_name, owner_err = _resolve_target_owner(db, user, payload.get("owner_user_id"))
+        if owner_err:
+            return None, owner_err
         rem_title = str(payload.get("title") or title).strip()
         if not rem_title:
             return None, None
@@ -459,17 +650,42 @@ def _validate_and_enrich_action(
         prio = str(payload.get("priority") or "normal").strip().lower()
         if prio not in ("low", "normal", "high", "urgent"):
             prio = "normal"
-        clean_payload = {
+        clean_payload: Dict[str, Any] = {
             "title": rem_title,
             "description": str(payload.get("description") or "").strip(),
             "remind_at": remind_dt.strftime("%Y-%m-%d %H:%M"),
             "priority": prio,
+            "owner_user_id": owner_id,
         }
         return {
             "type": "create_reminder",
-            "title": title or f"Đặt nhắc việc: {rem_title}",
+            "title": title or (f"Nhắc việc cho {owner_name}: {rem_title}" if owner_name else f"Đặt nhắc việc: {rem_title}"),
             "payload": clean_payload,
-            "preview": clean_payload,
+            "preview": {**clean_payload, "assignee_name": owner_name},
+        }, None
+
+    if action_type == "complete_reminder":
+        if not has_tab_access(user, "bulletin"):
+            return None, "Bạn không có quyền truy cập Bảng tin & Công việc."
+        try:
+            rem_id = int(payload.get("reminder_id"))
+        except (TypeError, ValueError):
+            return None, "Không xác định được nhắc hẹn cần hoàn thành."
+        rem = db.query(WorkReminder).filter(WorkReminder.id == rem_id).first()
+        if not rem:
+            return None, "Không tìm thấy nhắc hẹn."
+        if rem.owner_user_id != user.id and not is_admin:
+            return None, "Bạn chỉ được hoàn thành nhắc hẹn của chính mình."
+        if rem.status == "completed":
+            return None, None
+        return {
+            "type": "complete_reminder",
+            "title": title or f"Hoàn thành nhắc hẹn: {rem.title}",
+            "payload": {"reminder_id": rem.id},
+            "preview": {
+                "title": rem.title,
+                "remind_at": rem.remind_at.strftime("%Y-%m-%d %H:%M") if rem.remind_at else rem.due_date,
+            },
         }, None
 
     if action_type == "update_student":
@@ -571,20 +787,25 @@ def copilot_execute(
 ):
     now_vn = get_vn_now()
     actor = (current_user.full_name or current_user.username).strip()
+    is_admin = get_user_permissions(current_user)["is_admin"]
 
     if req.action_type == "create_checklist":
         if not has_tab_access(current_user, "bulletin"):
             raise HTTPException(status_code=403, detail="Bạn không có quyền tạo checklist.")
+        owner_id, owner_name, owner_err = _resolve_target_owner(db, current_user, req.payload.get("owner_user_id"))
+        if owner_err or owner_id is None:
+            raise HTTPException(status_code=403 if "Admin" in (owner_err or "") else 400, detail=owner_err or "Nhân sự không hợp lệ.")
         cl_title = str(req.payload.get("title") or "").strip() or "Checklist công việc"
         items = _extract_checklist_items(req.payload, {})
         if not items:
             raise HTTPException(status_code=400, detail="Checklist cần ít nhất 1 đầu việc.")
         date_str = _normalize_date_str(req.payload.get("checklist_date"))
+        assigned_flag = owner_id != current_user.id
 
         cl = DailyChecklist(
             checklist_date=date_str,
             title=cl_title,
-            owner_user_id=current_user.id,
+            owner_user_id=owner_id,
             created_by_user_id=current_user.id,
             is_recurring_daily=bool(req.payload.get("is_recurring_daily", False)),
             is_deleted=False,
@@ -599,21 +820,77 @@ def copilot_execute(
                     checklist_id=cl.id,
                     content=content,
                     is_done=False,
-                    is_assigned=False,
+                    is_assigned=assigned_flag,
                     sort_order=idx,
                     created_at=now_vn,
                 )
             )
         db.commit()
+        target_label = f" cho {owner_name}" if owner_name else ""
         return {
             "ok": True,
-            "message": f"Đã tạo checklist \"{cl_title}\" ({len(items)} đầu việc) cho ngày {date_str}.",
+            "message": f"Đã tạo checklist \"{cl_title}\"{target_label} ({len(items)} đầu việc) ngày {date_str}.",
             "data": {"checklist_id": cl.id, "checklist_date": date_str, "item_count": len(items)},
+        }
+
+    if req.action_type == "update_checklist":
+        if not has_tab_access(current_user, "bulletin"):
+            raise HTTPException(status_code=403, detail="Bạn không có quyền cập nhật checklist.")
+        try:
+            cl_id = int(req.payload.get("checklist_id"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Thiếu ID checklist.")
+        cl = (
+            db.query(DailyChecklist)
+            .options(joinedload(DailyChecklist.items))
+            .filter(DailyChecklist.id == cl_id, DailyChecklist.is_deleted == False)
+            .first()
+        )
+        if not cl:
+            raise HTTPException(status_code=404, detail="Không tìm thấy checklist.")
+        if cl.owner_user_id != current_user.id and not is_admin:
+            raise HTTPException(status_code=403, detail="Bạn chỉ được cập nhật checklist của chính mình.")
+
+        done_ids = {int(x) for x in (req.payload.get("done_item_ids") or []) if str(x).isdigit()}
+        done_count = 0
+        max_order = max((it.sort_order or 0 for it in cl.items), default=-1)
+        for it in cl.items:
+            if it.id in done_ids and not it.is_done:
+                it.is_done = True
+                it.done_at = now_vn
+                done_count += 1
+
+        add_items = [str(x).strip() for x in (req.payload.get("add_items") or []) if str(x).strip()][:15]
+        for offset, content in enumerate(add_items, start=1):
+            db.add(
+                DailyChecklistItem(
+                    checklist_id=cl.id,
+                    content=content,
+                    is_done=False,
+                    is_assigned=cl.owner_user_id != current_user.id,
+                    sort_order=max_order + offset,
+                    created_at=now_vn,
+                )
+            )
+        cl.updated_at = now_vn
+        db.commit()
+        parts_msg = []
+        if done_count:
+            parts_msg.append(f"hoàn thành {done_count} việc")
+        if add_items:
+            parts_msg.append(f"thêm {len(add_items)} việc")
+        return {
+            "ok": True,
+            "message": f"Đã {', '.join(parts_msg) or 'cập nhật'} trong checklist \"{cl.title}\".",
+            "data": {"checklist_id": cl.id, "done_count": done_count, "added_count": len(add_items)},
         }
 
     if req.action_type == "create_reminder":
         if not has_tab_access(current_user, "bulletin"):
             raise HTTPException(status_code=403, detail="Bạn không có quyền tạo nhắc việc.")
+        owner_id, owner_name, owner_err = _resolve_target_owner(db, current_user, req.payload.get("owner_user_id"))
+        if owner_err or owner_id is None:
+            raise HTTPException(status_code=403 if "Admin" in (owner_err or "") else 400, detail=owner_err or "Nhân sự không hợp lệ.")
         rem_title = str(req.payload.get("title") or "").strip()
         if not rem_title:
             raise HTTPException(status_code=400, detail="Nội dung nhắc việc không được để trống.")
@@ -630,7 +907,7 @@ def copilot_execute(
             priority=prio,
             recurrence_rule="none",
             status="pending",
-            owner_user_id=current_user.id,
+            owner_user_id=owner_id,
             created_by_user_id=current_user.id,
             notify_11h=True,
             notify_15h=True,
@@ -642,10 +919,34 @@ def copilot_execute(
         db.add(rem)
         db.commit()
         invalidate_exact_reminder_cache()
+        target_label = f" cho {owner_name}" if owner_name else ""
         return {
             "ok": True,
-            "message": f"Đã đặt nhắc việc \"{rem_title}\" lúc {remind_dt.strftime('%H:%M ngày %d/%m/%Y')}.",
+            "message": f"Đã đặt nhắc việc{target_label} \"{rem_title}\" lúc {remind_dt.strftime('%H:%M ngày %d/%m/%Y')}.",
             "data": {"reminder_id": rem.id, "remind_at": remind_dt.strftime("%Y-%m-%d %H:%M")},
+        }
+
+    if req.action_type == "complete_reminder":
+        if not has_tab_access(current_user, "bulletin"):
+            raise HTTPException(status_code=403, detail="Bạn không có quyền cập nhật nhắc hẹn.")
+        try:
+            rem_id = int(req.payload.get("reminder_id"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Thiếu ID nhắc hẹn.")
+        rem = db.query(WorkReminder).filter(WorkReminder.id == rem_id).first()
+        if not rem:
+            raise HTTPException(status_code=404, detail="Không tìm thấy nhắc hẹn.")
+        if rem.owner_user_id != current_user.id and not is_admin:
+            raise HTTPException(status_code=403, detail="Bạn chỉ được hoàn thành nhắc hẹn của chính mình.")
+        rem.status = "completed"
+        rem.completed_at = now_vn
+        rem.updated_at = now_vn
+        db.commit()
+        invalidate_exact_reminder_cache()
+        return {
+            "ok": True,
+            "message": f"Đã hoàn thành nhắc hẹn \"{rem.title}\".",
+            "data": {"reminder_id": rem.id},
         }
 
     if req.action_type == "update_student":

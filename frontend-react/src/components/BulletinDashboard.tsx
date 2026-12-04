@@ -455,9 +455,9 @@ export function BulletinDashboard({ onUnreadCountChange }: BulletinDashboardProp
   useEffect(() => {
     const onCopilotExecuted = (e: Event) => {
       const actionType = (e as CustomEvent<{ actionType?: string }>).detail?.actionType;
-      if (actionType === 'create_checklist') {
+      if (actionType === 'create_checklist' || actionType === 'update_checklist') {
         loadChecklists();
-      } else if (actionType === 'create_reminder') {
+      } else if (actionType === 'create_reminder' || actionType === 'complete_reminder') {
         loadReminders();
       }
     };

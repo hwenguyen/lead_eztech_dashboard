@@ -1814,7 +1814,12 @@ export const sendAiChatMessage = async (payload: {
   return res.data;
 };
 
-export type CopilotActionType = 'create_checklist' | 'create_reminder' | 'update_student';
+export type CopilotActionType =
+  | 'create_checklist'
+  | 'update_checklist'
+  | 'create_reminder'
+  | 'complete_reminder'
+  | 'update_student';
 
 export interface CopilotProposedAction {
   type: CopilotActionType;
@@ -1823,6 +1828,10 @@ export interface CopilotProposedAction {
   preview?: {
     date?: string;
     items?: string[];
+    checklist_title?: string;
+    done_items?: string[];
+    add_items?: string[];
+    assignee_name?: string | null;
     title?: string;
     description?: string;
     remind_at?: string;
