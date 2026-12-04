@@ -84,6 +84,141 @@ DEFAULT_MESSAGE_TEMPLATES: List[Dict[str, Any]] = [
         ),
         "created_by": "Hệ thống EzTech",
     },
+    {
+        "id": "tpl_rag_step2a_excel",
+        "title": "RAG Step 2A — Khách dùng Excel là chính",
+        "category": "Tư vấn / Khai thác",
+        "content": (
+            "Nhiều anh chị kế toán bên em cũng chia sẻ là càng làm lâu càng thấy Excel không còn ok nữa ý {gender_title_lower}, số lượng dữ liệu nhiều khiến dữ liệu nặng, link giữa các file dễ lỗi, chưa kể mỗi tháng lại phải cập nhật lại từ đầu. Mất nhiều thời gian cho khâu tổng hợp mà không còn thời gian để phân tích hay kiểm soát số liệu sâu luôn ấy {gender_title_lower}\n\n"
+            "Nếu {gender_title_lower} chuyển phần thu thập – xử lý – tổng hợp dữ liệu sang Power Query thì mọi thao tác thủ công gần như được loại bỏ, và mình có thể xử lý tổng hợp hàng chục file một lúc ạ. Kết hợp Power BI là 1 công cụ giúp {gender_title_lower} làm báo cáo xịn đẹp chuyên nghiệp hơn với hình ảnh trực quan theo dõi hiệu quả theo nhiều chiều.\n\n"
+            "Và quan trọng nhất là {gender_title_lower} chỉ cần thiết kế một form báo cáo mẫu thôi là mỗi lần có thêm dữ liệu mới mình chỉ cần import vào là dữ liệu tự động sẽ cập nhật lại mới hết nhé ạ.\n"
+            "Power Query và Power BI bản chất nó không phải là một công cụ phức tạp, thậm chí nó còn dễ dùng hơn Excel vì các thao tác được Microsoft tối ưu bằng việc tick chọn và kéo thả và nó cũng được tích hợp sẵn trong Excel luôn ạ\n\n"
+            "Để em gửi {gender_title_lower} tham khảo full lộ trình khoá Data Finance dành riêng cho ngành tài chính - kế toán của bên em nhé ạ"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_step2a_pmkt",
+        "title": "RAG Step 2A — Khách dùng phần mềm kế toán (MISA, FAST...)",
+        "category": "Tư vấn / Khai thác",
+        "content": (
+            "Dạ vâng em thấy ngày nay thời đại công nghệ rất phát triển nên các phần mềm kế toán cũng được tích hợp rất nhiều các chức năng hữu ích phục vụ trong các công việc hạch toán và lưu trữ dữ liệu. Nhưng nếu mình chỉ phụ thuộc vào phần mềm kế toán thì khi cần đối chiếu, tổng hợp dữ liệu từ nhiều nguồn sẽ khá mất thời gian hoặc sếp muốn những báo cáo trực quan, dễ theo dõi, có biểu đồ và phân tích chi tiết hơn, mình sẽ bị giới hạn bởi các mẫu báo cáo có sẵn của phần mềm đó ạ\n\n"
+            "Thì em nghĩ mình có thể nâng cấp thêm kĩ năng xử lý dữ liệu thô như đối chiếu sao kê, đối chiếu công nợ, tổng hợp số liệu, hạch toán tự động bằng Power Query và làm báo cáo chuyên nghiệp hơn bằng Power BI thì công việc của mình sẽ tối ưu hơn rất nhiều\n\n"
+            "Để em gửi {gender_title_lower} tham khảo full lộ trình khoá Data Finance dành riêng cho ngành tài chính - kế toán của bên em nhé ạ"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_step3_roadmap",
+        "title": "RAG Step 3 — Full Lộ trình K1-K2-K3 & Link Demo",
+        "category": "Tư vấn / Khai thác",
+        "content": (
+            "Em gửi {gender_title_lower} chương trình Data Finance dành riêng cho các anh chị làm trong lĩnh vực tài chính, kế toán ạ, mình sẽ có 3 khoá học vs 3 modun:\n"
+            "K1. Ứng dụng Power BI xây dựng báo cáo quản trị tài chính & kinh doanh - 10 buổi - 4.5 triệu\n"
+            "K2. Ứng dụng Power query, excel và AI cho tài chính kế toán - 14 buổi - 5 triệu\n"
+            "K3. Ứng dụng Power BI xây dựng báo cáo tài chính & phân tích (khóa Elearning) - 9 buổi\n\n"
+            "Hiện tại bên em đang có chương trình khi mình đăng ký 2 khoá đầu sẽ được tặng khoá 3 thì giá của mình sẽ được giảm còn 7.5tr nhé ạ\n\n"
+            "Đây là link Demo học viên trả bài sau khoá học, cũng là report mình sẽ xây dựng trong khoá học {gender_title_lower} tham khảo ạ\n"
+            "K1.1: https://app.powerbi.com/view?r=eyJrIjoiOWZhY2Q1ZmYtYTNhNy00Yzg4LWI1YjQtZmRhYTUyOWY5MWI2IiwidCI6IjkzOGJhZDgxLWU1NWItNGQ2MS04MDliLWIwZGRmMWU1NmM1ZCIsImMiOjEwfQ%3D%3D\n"
+            "K1.2: Báo cáo Lãi Lỗ: https://app.powerbi.com/view?r=eyJrIjoiOGVkY2FjMDMtNzRkMy00NWEzLTg5MWUtOTM5YjgxZGQyYjUyIiwidCI6IjkzOGJhZDgxLWU1NWItNGQ2MS04MDliLWIwZGRmMWU1NmM1ZCIsImMiOjEwfQ%3D%3D\n"
+            "K3: https://app.powerbi.com/view?r=eyJrIjoiMTQxNTkzNDYtYzlhNS00ZTg3LTlkMDMtYzVjN2Y1MWFkNjY3IiwidCI6IjkzOGJhZDgxLWU1NWItNGQ2MS04MDliLWIwZGRmMWU1NmM1ZCIsImMiOjEwfQ%3D%3D\n\n"
+            "Ngoài ra khoá học bên em có mang tính cá nhân hoá, mỗi học viên đều có 1 bạn DA support 1-1 trong và cả sau quá trình học để đảm bảo mọi người thực hành được và áp dụng được vào công việc ạ"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_remind_v1_scope",
+        "title": "RAG Remind Vòng 1 — Video 4 Scope bài giảng",
+        "category": "Remind Lead",
+        "content": (
+            "Em chào {gender_title_lower} ạ, không biết {gender_title_lower} đã tham khảo được lộ trình em gửi mình chưa ạ, nếu được em gửi mình thêm 1 số các video bài giảng bên em để mình hiểu hơn về nội dung và phương pháp học nhé ạ\n\n"
+            "Em gửi {gender_title_lower} tham khảo Scope đào tạo cho 2 phần Power BI và Power query có trong chương trình học để mình hiểu hơn về phương pháp học ạ:\n"
+            "1. Phần Power BI: xây dựng các trang báo cáo\nhttps://www.youtube.com/watch?v=i5kkS7QPRw4\n"
+            "2. Phần Power query, tích hợp dữ liệu và xử lý dữ liệu nhiều nguồn\nhttps://www.youtube.com/watch?v=WpW5yD0kjhM\n"
+            "3. Ứng dụng đối chiếu từ hàng chục File sao kê vs NKC\nhttps://youtu.be/i_FpxkzGCo8\n"
+            "4. Đổ bút toán tự động giúp tối ưu CV hạch toán:\nhttps://youtu.be/o50ZjLIgVnU"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_remind_v2_feedback",
+        "title": "RAG Remind Vòng 2 — Feedback Học viên KTT & KTTH",
+        "category": "Remind Lead",
+        "content": (
+            "Em gửi {gender_title_lower} feedback của 1 số chị kế toán trưởng & KTTH bên em lớp vừa học xong; trong đó có 1 chị sau khi làm báo cáo cho sếp xong chị ấy xin luôn sang ban Tài chính luôn và vì đây là chương trình thiết kế riêng cho dân Tài chính - kế toán nên học xong mọi người có thể ứng dụng được luôn\n"
+            "Có khá nhiều bạn bên em đã học ACCA, CMA và phản hồi chương trình học này gần như học xong cho mình công cụ và tư duy ứng dụng được luôn, {gender_title_lower} tham khảo thêm nhé ạ"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_remind_v3_layout",
+        "title": "RAG Remind Vòng 3 — Layout chi tiết từng buổi học",
+        "category": "Remind Lead",
+        "content": (
+            "Em gửi {gender_title_lower} tham khảo nội dung chi tiết từng buổi học bên em nhé ạ: https://docs.google.com/spreadsheets/d/1dz2f8qJ0GxmD6k8kqMjfpccP7yRUixv39sWPU61CpsY/edit?usp=sharing"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_remind_v4_benefits",
+        "title": "RAG Remind Vòng 4 — 8 Quyền lợi Combo Data Finance",
+        "category": "Remind Lead",
+        "content": (
+            "Em gửi lại {gender_title_lower} một số quyền lợi khi học viên đăng ký học đợt này và đăng ký theo combo nhé ạ:\n"
+            "- Được cấp chứng chỉ sau chương trình học (học full khóa)\n"
+            "- Được hỗ trợ học phí còn 7tr5 cho combo 3 khóa\n"
+            "- Được tặng 1 tài khoản power bi pro full tính năng để HV thực hành cả trong và sau khoá học (TK này nếu tự mua của Microsoft phí khoảng 13USD/user/tháng)\n"
+            "- Tặng TK Elearning để học viên xem lại record, học liệu và thực hành lại\n"
+            "- Được hỗ trợ bảo lưu và học lại một lần miễn phí\n"
+            "- Có nhóm support 1:1 hỗ trợ cá nhân hóa trong và sau chương trình học\n"
+            "- Tham gia cộng đồng học viên và sử dụng miễn phí các tools do EzTech phát triển\n"
+            "- Tham gia các buổi đào tạo bonus miễn phí dành riêng cho học viên"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_remind_v5_tools",
+        "title": "RAG Remind Vòng 5 — Bộ 100 File Quản trị & Tool Hóa đơn/Excel",
+        "category": "Remind Lead",
+        "content": (
+            "Đợt này thì bên em cũng phát triển rất nhiều tools hỗ trợ cho kế toán trong quá trình làm việc nữa. Và học viên sẽ được tặng miễn phí các file quản lý hoặc bộ dữ liệu mẫu trên Excel và nhiều file thực tế do EzTech xây dựng có hẳn kho bộ 100 file quản lý với từng bài toán nghiệp vụ cho từng ngành, mình có thể lấy áp dụng hoặc tùy biến theo đúng doanh nghiệp của mình, thay vì phải tự thiết kế từ đầu ạ.\n"
+            "Đây cũng là đặc quyền riêng của học viên bên em thôi, những anh chị chưa là học viên sẽ mất thêm phí từ 2-5tr/ dịch vụ ấy ạ\n"
+            "- Tool hóa đơn: https://www.tiktok.com/@tuananhdata/video/7626154405628284180?is_from_webapp=1&sender_device=pc\n"
+            "- Tool Excel: https://www.tiktok.com/@tuananhdata/video/7681529166591692039?is_from_webapp=1&sender_device=pc"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_remind_v6_ai_update",
+        "title": "RAG Remind Vòng 6 — Update K2 14 buổi tích hợp AI",
+        "category": "Remind Lead",
+        "content": (
+            "Em chào {gender_title_lower} ạ, hiện tại bên em vừa có cập nhật nội dung đào tạo khoá Power Query lên 14 buổi trong đó có thêm các buổi học về Ứng dụng AI thực chiến cho kế toán cũng như Excel để mình có thể nâng cao hiệu suất công việc, tối ưu thời gian phải xử lý và lên báo cáo thủ công ạ. Nếu {gender_title_lower} đăng ký full combo em vẫn có thể giữ cho mình được mức giá là 7tr5 nhé ạ. {gender_title} tham khảo, cần thêm thông tin về lịch khai giảng sắp tới cũng như các tài liệu chia sẻ về AI {gender_title_lower} nhắn em hỗ trợ nhé ạ"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_remind_v7_ghosting",
+        "title": "RAG Remind Vòng 7 — Lead im lặng lâu (Tặng Bộ Prompt AI)",
+        "category": "Remind Lead",
+        "content": (
+            "Em chào {gender_title_lower} ạ, không biết đợt này mình có đang phải làm việc với dữ liệu và lên báo cáo nhiều không ạ. Bên em đang có một số tài liệu chia sẻ về Ứng dụng của Power Query, Excel và AI trong công việc, em gửi {gender_title_lower} nhé ạ:\n"
+            "- Tài liệu \"Bộ Prompt Mẫu AI trong công việc\": https://drive.google.com/file/d/14Guoh66hilevrACxgwoasfvqyevu-8PJ/view?usp=sharing\n"
+            "- Ứng dụng đối chiếu từ hàng chục File sao kê vs NKC: https://youtu.be/i_FpxkzGCo8\n"
+            "- Làm form đổ tự động hạch toán lên phần mềm hàng trăm chứng từ: https://youtu.be/o50ZjLIgVnU\n"
+            "- Link demo bộ tài liệu tài chính và quản trị doanh nghiệp: https://docs.google.com/spreadsheets/d/176d4NOAgfvJbg0gRenA9TM3b9W-PuXKEc2Sv--JzTUo/edit?gid=0#gid=0"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
+    {
+        "id": "tpl_rag_remind_v8_workshop",
+        "title": "RAG Remind Vòng 8 — Mời Workshop / Học thử cuối tuần",
+        "category": "Ưu đãi / Khai giảng",
+        "content": (
+            "Em chào {gender_title_lower}, cuối tuần này bên em có 1 buổi workshop miễn phí về ứng dụng AI, Power Query và Power BI trong việc tối ưu các công việc tài chính kế toán thủ công. Không biết tối chủ nhật tuần này {gender_title_lower} có sắp xếp được thời gian tham gia không để em hỗ trợ mình đăng ký nhận link Zoom nhé ạ"
+        ),
+        "created_by": "Kho RAG EzTech",
+    },
 ]
 
 
