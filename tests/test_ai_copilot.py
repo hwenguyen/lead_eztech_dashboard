@@ -17,8 +17,10 @@ from database.models import (
     DealWin,
     DimLead,
     FactLeadActivity,
+    RawConversation,
     SalesDeal,
     WorkReminder,
+    get_vn_now,
 )
 from backend.ai_copilot import (
     CopilotExecuteRequest,
@@ -32,6 +34,7 @@ from backend.message_templates import (
     get_message_templates,
     upsert_message_template,
 )
+from etl.weekly_template_learner import run_weekly_template_learn
 
 
 def make_db():
@@ -404,6 +407,74 @@ def test_message_templates_crud_and_copilot_send():
     print("test_message_templates_crud_and_copilot_send PASSED")
 
 
+def test_weekly_template_learner():
+    db = make_db()
+    now_vn = get_vn_now()
+    # Seed templates trước để kiểm tra chống trùng và giữ nguyên mẫu có sẵn
+    existing = get_message_templates(db)
+    existing_count = len(existing)
+    dup_title = existing[0]["title"]
+
+    lead = DimLead(
+        customer_id="cust_wk_1",
+        name="Chị Hoa",
+        phone_number="0988777666",
+        page_id="pzl_123",
+        first_created_at=now_vn,
+    )
+    db.add(lead)
+    db.flush()
+    db.add(
+        FactLeadActivity(
+            lead_id=lead.id,
+            conversation_id="pzl_123_wk1",
+            status_tag="Đã là học viên",
+            message_count=12,
+            updated_at=now_vn,
+        )
+    )
+    db.add(
+        RawConversation(
+            pancake_id="pzl_123_wk1",
+            page_id="pzl_123",
+            payload={
+                "messages": [
+                    {"role": "Khách hàng", "message": "Chị dùng MacBook sợ không cài được Power BI"},
+                    {"role": "Sale", "message": "Dạ bên em có hướng dẫn cài máy ảo Parallels miễn phí cho MacBook chị yên tâm nhé ạ"},
+                    {"role": "Khách hàng", "message": "Ok thế gửi chị đăng ký nhé"},
+                    {"role": "Sale", "message": "Dạ em gửi chị thông tin đăng ký ạ"},
+                ]
+            },
+        )
+    )
+    db.commit()
+
+    mock_extracted = [
+        {"title": dup_title, "category": "Remind Lead", "content": "Trùng tiêu đề phải bị bỏ qua"},
+        {
+            "title": "Xử lý khách dùng MacBook học Power BI",
+            "category": "Tư vấn / Khai thác",
+            "content": "Dạ với máy MacBook thì bên em có bộ cài đặt & hỗ trợ kỹ thuật 1-1 chạy Power BI mượt luôn {gender_title_lower} yên tâm nhé ạ!",
+        },
+    ]
+
+    with patch("etl.weekly_template_learner._resolve_gemini_key", return_value="fake_key"), patch(
+        "etl.weekly_template_learner._call_gemini_extract_templates", return_value=mock_extracted
+    ):
+        added = run_weekly_template_learn(db, days_back=7, max_convs=10, force=True)
+        assert added == 1, f"Expected 1 new template (dup skipped), got {added}"
+
+        # Chạy lại ngay không có --force -> phải skip vì mới chạy hôm nay
+        skipped = run_weekly_template_learn(db, days_back=7, max_convs=10, force=False)
+        assert skipped == 0
+
+    after = get_message_templates(db)
+    assert len(after) == existing_count + 1
+    assert after[0]["title"] == "Xử lý khách dùng MacBook học Power BI"
+    assert after[0]["created_by"].startswith("AI Học Tuần")
+    print("test_weekly_template_learner PASSED")
+
+
 if __name__ == "__main__":
     test_whitelist_and_rbac_preview()
     test_execute_checklist_and_reminder()
@@ -411,4 +482,5 @@ if __name__ == "__main__":
     test_update_checklist_complete_reminder_and_assign_rbac()
     test_class_and_debt_context()
     test_message_templates_crud_and_copilot_send()
+    test_weekly_template_learner()
     print("ALL AI COPILOT TESTS PASSED!")

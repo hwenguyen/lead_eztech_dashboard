@@ -1,0 +1,57 @@
+name: Weekly Template Learner
+
+on:
+  schedule:
+    # 06:00 AM VN (Thứ Hai hằng tuần) = Chủ Nhật 23:00 UTC
+    - cron: '0 23 * * 0'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Số ngày quét lại tin nhắn lead (mặc định: 7)'
+        required: false
+        default: '7'
+      limit:
+        description: 'Số hội thoại tối đa (mặc định: 25)'
+        required: false
+        default: '25'
+      force:
+        description: 'Chạy ngay dù vừa chạy trong 6 ngày gần đây (true/false)'
+        required: false
+        default: 'false'
+
+concurrency:
+  group: weekly-template-learn
+  cancel-in-progress: false
+
+jobs:
+  learn-weekly-templates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Kiểm tra mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+          cache-dependency-path: 'requirements-etl.txt'
+
+      - name: Cài đặt thư viện
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-etl.txt
+
+      - name: Đọc lại tin nhắn Lead tuần qua & cập nhật Kho tin nhắn mẫu
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SKIP_ENSURE_SCHEMA: 'true'
+        run: |
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          python -m etl.weekly_template_learner --days ${{ github.event.inputs.days || '7' }} --limit ${{ github.event.inputs.limit || '25' }} $FORCE_FLAG
