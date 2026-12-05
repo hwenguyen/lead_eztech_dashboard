@@ -51,8 +51,18 @@ function applyPronounAndVars(
   const lower = pronoun === 'Anh/Chị' ? 'anh/chị' : pronoun.toLowerCase();
   const cleanName = customerName.trim();
 
-  return content
-    .replace(/\{([^{}|]+\|[^{}]+)\}/g, (_, opts: string) => opts.split('|')[0] || '')
+  let out = content.replace(/\{([^{}|]+\|[^{}]+)\}/g, (_, opts: string) => opts.split('|')[0] || '');
+
+  // Khi khách là "Em" -> đổi vai người nhắn từ "em/Dạ chào" sang "anh/Anh chào" trước khi điền biến khách
+  if (pronoun === 'Em') {
+    out = out
+      .replace(/(^|[\s\n])Dạ\s+chào(?=\s|\{|$)/g, '$1Anh chào')
+      .replace(/(^|[\s\n])Dạ(?=\s+\{gender_title)/g, '$1Chào')
+      .replace(/(^|[\s,.!?:;\n])Em(?=[\s,.!?:;\n]|$)/g, '$1Anh')
+      .replace(/(^|[\s,.!?:;\n])em(?=[\s,.!?:;\n]|$)/g, '$1anh');
+  }
+
+  return out
     .replace(/\{gender_title\}/g, upper)
     .replace(/\{gender_title_lower\}/g, lower)
     .replace(/[ \t]*\{name\}/g, cleanName ? ` ${cleanName}` : '')
