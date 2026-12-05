@@ -810,7 +810,7 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                               </div>
                             )}
                             <textarea
-                              rows={4}
+                              rows={5}
                               disabled={turn.actionStatus === 'done' || turn.actionStatus === 'executing'}
                               value={String(act.payload.message ?? act.preview.message ?? '')}
                               onChange={(e) => updateActionMessage(turn.id, e.target.value)}
@@ -856,7 +856,13 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                                   <Check className="w-3.5 h-3.5" />
                                 )}
                                 <span>
-                                  {turn.actionStatus === 'executing' ? 'Đang lưu...' : 'Xác nhận'}
+                                  {turn.actionStatus === 'executing'
+                                    ? act.type === 'send_pancake_message'
+                                      ? 'Đang gửi...'
+                                      : 'Đang lưu...'
+                                    : act.type === 'send_pancake_message'
+                                      ? 'Xác nhận gửi'
+                                      : 'Xác nhận'}
                                 </span>
                               </button>
                               <button

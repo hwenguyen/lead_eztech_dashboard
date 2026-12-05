@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import unicodedata
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
@@ -54,6 +55,7 @@ from database.models import (
 from etl.pancake_client import PancakeClient
 from etl.pipeline import get_token_for_page
 from etl.utils import (
+    KNOWN_PAGE_NAMES,
     build_pancake_url,
     is_zalo_channel,
     normalize_phone,
@@ -125,11 +127,12 @@ Quy định `payload` theo từng `type`:
 - `update_student`:
   { "deal_uid": "deal_uid chính xác từ ngữ cảnh (hoặc để trống nếu chỉ có sdt)", "sdt": "SĐT chuẩn 10 số", "updates": { "<tên_trường>": "<giá_trị_mới>" } }
 - `send_pancake_message`:
-  { "conversation_id": "conversation_id chính xác từ [HỘI THOẠI PANCAKE KHỚP SĐT]", "page_id": "page_id tương ứng", "sdt": "SĐT chuẩn 10 số", "message": "Nội dung tin nhắn thuần tiếng Việt đã thay tên/xưng hô tự nhiên, không chứa dấu ngoặc spintax" }
+  { "conversation_id": "conversation_id chính xác từ [HỘI THOẠI PANCAKE KHỚP SĐT]", "page_id": "page_id hoặc tên Page đúng theo yêu cầu của nhân sự", "sdt": "SĐT chuẩn 10 số", "message": "Nội dung tin nhắn thuần tiếng Việt lấy đầy đủ ý/mẫu từ [KHO TIN NHẮN MẪU] (nếu người dùng nhắc tới mẫu/chủ đề phù hợp), đã bỏ spintax {a|b} và thay {gender_title}/{name} tự nhiên" }
 
 Quy tắc quan trọng:
-- Chỉ trả `proposed_action` khi người dùng THỰC SỰ yêu cầu tạo/cập nhật/đánh dấu xong. Nếu người dùng chỉ hỏi/tra cứu thì `proposed_action` PHẢI là `null`.
-- Khi trả về `proposed_action` (bất kỳ loại nào), dữ liệu CHƯA được lưu cho tới khi nhân sự bấm nút **Xác nhận** trên giao diện. Do đó trong `reply` TUYỆT ĐỐI KHÔNG nói "Đã tạo xong" hay "Đã cập nhật xong" như thể đã lưu rồi — hãy nói ngắn gọn "Mình đã soạn sẵn ..., bạn kiểm tra và bấm **Xác nhận** bên dưới để lưu nhé."
+- Chỉ trả `proposed_action` khi người dùng THỰC SỰ yêu cầu tạo/cập nhật/đánh dấu xong/gửi tin nhắn. Nếu người dùng chỉ hỏi/tra cứu thì `proposed_action` PHẢI là `null`.
+- Khi trả về `proposed_action` (bất kỳ loại nào), dữ liệu CHƯA được lưu/gửi cho tới khi nhân sự bấm nút **Xác nhận** trên giao diện. Do đó trong `reply` TUYỆT ĐỐI KHÔNG nói "Đã gửi xong" hay "Đã tạo xong" như thể đã thực hiện rồi — hãy nói ngắn gọn "Mình đã soạn sẵn ..., bạn kiểm tra và bấm **Xác nhận** bên dưới để thực hiện nhé."
+- Với `send_pancake_message`: nếu nhân sự nêu rõ tên Page/kênh (vd "trên Eztech Consultant"), BẮT BUỘC chọn đúng `conversation_id` + `page_id` của Page đó trong `[HỘI THOẠI PANCAKE KHỚP SĐT]`, tuyệt đối không tự đổi sang Page khác; nếu người dùng dẫn tên mẫu hoặc chủ đề (vd "remind về quyền lợi học viên"), ưu tiên giữ đầy đủ nội dung chuẩn từ mẫu khớp nhất trong `[KHO TIN NHẮN MẪU]` (chỉ chuyển `{Dạ chào|Em chào}` -> `Em chào`, `{gender_title}`/`{gender_title_lower}` -> `anh/chị` hoặc đúng xưng hô khách theo tên, `{name}` -> tên khách nếu có).
 - Với `create_checklist`, nếu người dùng yêu cầu lên checklist mà chưa liệt kê chi tiết từng đầu việc, vẫn chủ động đề xuất 3-5 đầu việc phù hợp với ngữ cảnh công việc/vai trò trong `items` để hiện thẻ xác nhận cho họ bấm lưu.
 - Với `update_student`, chỉ đề xuất khi xác định rõ đúng học viên từ ngữ cảnh; nếu thiếu SĐT/tên rõ ràng hoặc khớp nhiều học viên mơ hồ, để `proposed_action: null` và hỏi lại cho chính xác.
 """
@@ -166,6 +169,111 @@ def _extract_phones(text: str) -> List[str]:
         if p and p not in out:
             out.append(p)
     return out[:3]
+
+
+_TEMPLATE_STOPWORDS = {
+    "gui", "nhan", "tin", "mau", "soan", "cho", "tren", "qua", "kenh", "page",
+    "giup", "voi", "ve", "cua", "nhung", "cac", "mot", "duoc", "khong", "nhe", "nha",
+    "ai", "va", "la", "de", "tai", "tu", "den",
+}
+
+
+def _norm_vi_text(text: Any) -> str:
+    s = unicodedata.normalize("NFKD", str(text or "").lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = s.replace("đ", "d")
+    return re.sub(r"[^\w\s]+", " ", s).strip()
+
+
+def _extract_requested_page_name(
+    message: str,
+    extra_names: Optional[List[str]] = None,
+) -> Optional[str]:
+    norm_msg = f" {_norm_vi_text(message)} "
+    if not norm_msg.strip():
+        return None
+    candidates: List[Tuple[str, str]] = []
+    seen: set = set()
+    for raw_k, canonical in KNOWN_PAGE_NAMES.items():
+        aliases = [canonical]
+        if not raw_k.startswith(("pzl_", "fb_", "tt_", "ttm_")) and not raw_k.lstrip("-").isdigit():
+            aliases.append(raw_k)
+        for alias in aliases:
+            nk = _norm_vi_text(alias)
+            if nk and nk not in seen:
+                seen.add(nk)
+                candidates.append((nk, canonical))
+    for name in (extra_names or []):
+        nk = _norm_vi_text(name)
+        if nk and len(nk) >= 3 and nk not in seen:
+            seen.add(nk)
+            candidates.append((nk, str(name).strip()))
+
+    candidates.sort(key=lambda item: len(item[0]), reverse=True)
+    for nk, canonical in candidates:
+        if f" {nk} " in norm_msg:
+            return canonical
+    return None
+
+
+def _page_matches_target(lead_row: DimLead, act_row: FactLeadActivity, target: str) -> bool:
+    t_raw = str(target or "").strip().lower()
+    if not t_raw:
+        return True
+    t_norm = _norm_vi_text(target)
+    t_canon = resolve_canonical_page_name(target, fallback="")
+    t_canon_norm = _norm_vi_text(t_canon)
+
+    pid = (lead_row.page_id or "").strip()
+    pname = resolve_canonical_page_name(pid) or pid
+    api_pid = resolve_api_page_id(pid, act_row.conversation_id)
+    for cand in (pid, pname, api_pid):
+        c_low = (cand or "").strip().lower()
+        if not c_low:
+            continue
+        if c_low == t_raw:
+            return True
+        c_norm = _norm_vi_text(cand)
+        if c_norm and (c_norm == t_norm or (t_canon_norm and c_norm == t_canon_norm)):
+            return True
+    return False
+
+
+def _select_relevant_templates(
+    tpls: List[Dict[str, Any]],
+    message: str,
+    exclude_phrase: Optional[str] = None,
+    limit: int = 12,
+) -> List[Tuple[Dict[str, Any], int]]:
+    q_text = re.sub(r"(?:\+?84|0)\d[\d\s\.\-]{7,10}\d", " ", message or "")
+    q_norm = _norm_vi_text(q_text)
+    if exclude_phrase:
+        q_norm = q_norm.replace(_norm_vi_text(exclude_phrase), " ")
+    tokens = [w for w in q_norm.split() if len(w) >= 2 and w not in _TEMPLATE_STOPWORDS]
+    bigrams = [f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)]
+
+    scored: List[Tuple[int, int, Dict[str, Any]]] = []
+    for idx, t in enumerate(tpls):
+        t_title = _norm_vi_text(t.get("title"))
+        t_cat = _norm_vi_text(t.get("category"))
+        t_content = _norm_vi_text(t.get("content"))
+        score = 0
+        for tok in tokens:
+            if tok in t_title:
+                score += 6
+            if tok in t_cat:
+                score += 3
+            if tok in t_content:
+                score += 1
+        for bg in bigrams:
+            if bg in t_title:
+                score += 8
+            elif bg in t_content:
+                score += 4
+        scored.append((score, -idx, t))
+
+    scored.sort(reverse=True)
+    return [(item[2], item[0]) for item in scored[:limit]]
 
 
 def _can_see_deal_row(row: SalesDeal, user: AppUser) -> bool:
@@ -354,13 +462,14 @@ def _build_copilot_context(
                 )
 
     # 2b. Hội thoại Pancake khớp SĐT + Kho tin nhắn mẫu (để gửi tin nhắn trực tiếp hoặc soạn nội dung)
+    extra_page_names: List[str] = []
     if phones and (has_tab_access(user, "remind") or has_tab_access(user, "bot")):
         conv_rows = (
             db.query(FactLeadActivity, DimLead)
             .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
             .filter(DimLead.phone_number.in_(phones))
             .order_by(desc(FactLeadActivity.contacted_at), desc(FactLeadActivity.id))
-            .limit(8)
+            .limit(15)
             .all()
         )
         visible_convs = []
@@ -372,9 +481,18 @@ def _build_copilot_context(
             if need_scope and not employee_matches_field(act_row.assigned_users, emp_name, {user.username}):
                 continue
             visible_convs.append((act_row, lead_row))
+            cname = resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id
+            if cname:
+                extra_page_names.append(cname)
+        requested_page_ctx = _extract_requested_page_name(message, extra_page_names)
         if visible_convs:
+            if requested_page_ctx:
+                visible_convs.sort(
+                    key=lambda pair: 1 if _page_matches_target(pair[1], pair[0], requested_page_ctx) else 0,
+                    reverse=True,
+                )
             conv_lines = []
-            for act_row, lead_row in visible_convs[:5]:
+            for act_row, lead_row in visible_convs[:10]:
                 pname = resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id
                 purl = build_pancake_url(lead_row.page_id, act_row.conversation_id) or ""
                 conv_lines.append(
@@ -383,16 +501,21 @@ def _build_copilot_context(
                 )
             blocks.append("[HỘI THOẠI PANCAKE KHỚP SĐT]\n" + "\n".join(conv_lines))
             tools_used.append("Hội thoại Pancake")
+    else:
+        requested_page_ctx = _extract_requested_page_name(message)
 
-    if has_tab_access(user, "message_templates") and any(
-        k in msg_lower for k in ("gửi tin", "nhắn", "tin nhắn", "mẫu", "soạn", "remind")
+    if has_tab_access(user, "message_templates") and (
+        phones or any(k in msg_lower for k in ("gửi", "nhắn", "tin nhắn", "mẫu", "soạn", "remind", "kịch bản"))
     ):
-        tpls = get_message_templates(db)[:10]
-        if tpls:
-            tpl_lines = [
-                f"- [{t.get('category')}] {t.get('title')}: {(t.get('content') or '')[:260]}"
-                for t in tpls
-            ]
+        all_tpls = get_message_templates(db)
+        ranked_tpls = _select_relevant_templates(all_tpls, message, exclude_phrase=requested_page_ctx, limit=12)
+        if ranked_tpls:
+            tpl_lines = []
+            for idx, (t, score) in enumerate(ranked_tpls):
+                # Giữ trọn nội dung cho các mẫu khớp từ khóa nhất để AI không bị cắt mất ý
+                max_len = 1500 if (idx < 4 and score > 0) or idx == 0 else 350
+                content = (t.get("content") or "")[:max_len]
+                tpl_lines.append(f"- [{t.get('category')}] {t.get('title')}: {content}")
             blocks.append("[KHO TIN NHẮN MẪU]\n" + "\n".join(tpl_lines))
             tools_used.append("Kho tin nhắn mẫu")
 
@@ -607,6 +730,9 @@ def _find_eligible_conversations(
             .limit(1)
             .all()
         )
+        # Nếu truyền kèm page_id mà conv_id lại trỏ sang Page khác -> tìm lại theo SĐT để ép đúng Page yêu cầu
+        if page_id and rows and not _page_matches_target(rows[0][1], rows[0][0], page_id) and sdt:
+            rows = []
     if not rows and sdt:
         phone = normalize_phone(sdt)
         if phone:
@@ -615,7 +741,7 @@ def _find_eligible_conversations(
                 .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
                 .filter(DimLead.phone_number == phone)
                 .order_by(desc(FactLeadActivity.contacted_at), desc(FactLeadActivity.id))
-                .limit(15)
+                .limit(20)
                 .all()
             )
     if not rows:
@@ -642,15 +768,15 @@ def _find_eligible_conversations(
         reverse=True,
     )
 
-    if page_id and not conv_id:
-        pid_target = str(page_id).strip().lower()
-        page_matched = [
-            pair for pair in eligible
-            if (pair[1].page_id or "").strip().lower() == pid_target
-            or (resolve_canonical_page_name(pair[1].page_id) or "").strip().lower() == pid_target
-        ]
+    if page_id:
+        page_matched = [pair for pair in eligible if _page_matches_target(pair[1], pair[0], page_id)]
         if page_matched:
             return page_matched, None
+        avail_pages = ", ".join(
+            dict.fromkeys(resolve_canonical_page_name(l.page_id) or l.page_id for _, l in eligible if l.page_id)
+        )
+        target_label = resolve_canonical_page_name(page_id) or str(page_id).strip()
+        return [], f"Khách hàng này chưa có hội thoại trên Page '{target_label}' (hiện chỉ có: {avail_pages or 'không rõ'})."
 
     return eligible, None
 
@@ -983,7 +1109,20 @@ def copilot_chat(
     )
 
     reply = str(parsed.get("reply") or "").strip() or "Mình đã tiếp nhận yêu cầu của bạn."
-    enriched_action, action_note = _validate_and_enrich_action(db, current_user, parsed.get("proposed_action"))
+    raw_action = parsed.get("proposed_action")
+    if isinstance(raw_action, dict) and raw_action.get("type") == "send_pancake_message":
+        p_dict = raw_action.setdefault("payload", {})
+        msg_phones = _extract_phones(req.message)
+        if not p_dict.get("sdt") and len(msg_phones) == 1:
+            p_dict["sdt"] = msg_phones[0]
+        extra_names: List[str] = []
+        if p_dict.get("sdt"):
+            el_convs, _ = _find_eligible_conversations(db, current_user, sdt=p_dict.get("sdt"))
+            extra_names = [resolve_canonical_page_name(l.page_id) or l.page_id for _, l in el_convs if l.page_id]
+        req_page = _extract_requested_page_name(req.message, extra_names=extra_names)
+        if req_page:
+            p_dict["page_id"] = req_page
+    enriched_action, action_note = _validate_and_enrich_action(db, current_user, raw_action)
     if action_note and not enriched_action:
         reply = f"{reply}\n\n⚠️ {action_note}"
 

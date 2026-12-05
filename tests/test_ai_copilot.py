@@ -23,9 +23,11 @@ from database.models import (
     get_vn_now,
 )
 from backend.ai_copilot import (
+    CopilotChatRequest,
     CopilotExecuteRequest,
     _build_copilot_context,
     _validate_and_enrich_action,
+    copilot_chat,
     copilot_execute,
     lookup_copilot_conversations,
 )
@@ -496,6 +498,96 @@ def test_weekly_template_learner():
     print("test_weekly_template_learner PASSED")
 
 
+def test_copilot_chat_template_search_and_strict_page():
+    db = make_db()
+    admin, _, _, _, _, _ = seed_users_and_deals(db)
+
+    # Tạo 2 hội thoại cho 0978836385 trên 2 Page khác nhau: Hiền Minh Eztech và Eztech Consultant
+    lead_hm = DimLead(
+        customer_id="cust_hm",
+        name="Nguyễn Thu Hà",
+        phone_number="0978836385",
+        page_id="pzl_131986891507252646",
+    )
+    lead_ec = DimLead(
+        customer_id="cust_ec",
+        name="Nguyễn Thu Hà",
+        phone_number="0978836385",
+        page_id="pzl_764881945463506349",
+    )
+    db.add_all([lead_hm, lead_ec])
+    db.flush()
+    db.add_all([
+        FactLeadActivity(
+            lead_id=lead_hm.id,
+            conversation_id="pzl_131986891507252646_111",
+            assigned_users="Nguyễn Văn A",
+            contacted_at=get_vn_now(),
+        ),
+        FactLeadActivity(
+            lead_id=lead_ec.id,
+            conversation_id="pzl_764881945463506349_222",
+            assigned_users="Nguyễn Văn A",
+            contacted_at=get_vn_now(),
+        ),
+    ])
+    db.commit()
+
+    prompt = "gửi 0978836385 trên Eztech Consultant remind về quyền lợi học viên"
+    with patch("backend.ai_copilot.build_live_data_context", return_value=("", [])), patch(
+        "backend.ai_copilot.retrieve_relevant_chunks", return_value=[]
+    ):
+        ctx, tools = _build_copilot_context(db, admin, prompt, "remind")
+
+    # Mẫu số 14 (RAG Remind Vòng 4 — 8 Quyền lợi Combo Data Finance) phải được tìm thấy và KHÔNG bị cắt ở 260 ký tự
+    assert "RAG Remind Vòng 4" in ctx, f"Expected benefit template in context, got:\n{ctx}"
+    assert "buổi đào tạo bonus miễn phí" in ctx, "Expected full template content without 260-char truncation"
+    assert "Kho tin nhắn mẫu" in tools
+    # Eztech Consultant phải được xếp lên đầu [HỘI THOẠI PANCAKE KHỚP SĐT]
+    conv_block = ctx.split("[HỘI THOẠI PANCAKE KHỚP SĐT]")[1].split("\n\n")[0]
+    first_conv_line = [ln for ln in conv_block.splitlines() if ln.startswith("- ")][0]
+    assert "Eztech Consultant" in first_conv_line
+
+    # Giả lập LLM trả về nhầm conversation_id của Hiền Minh Eztech -> backend phải ép về đúng Eztech Consultant
+    wrong_llm_resp = (
+        {
+            "reply": "Mình đã soạn sẵn tin nhắc quyền lợi học viên, bạn kiểm tra và bấm Xác nhận gửi nhé.",
+            "proposed_action": {
+                "type": "send_pancake_message",
+                "title": "Gửi tin cho Nguyễn Thu Hà",
+                "payload": {
+                    "conversation_id": "pzl_131986891507252646_111",
+                    "page_id": "Hiền Minh Eztech",
+                    "sdt": "0978836385",
+                    "message": "Em gửi lại chị Hà quyền lợi học viên...",
+                },
+            },
+        },
+        "gemini-2.5-flash",
+    )
+    with patch("backend.ai_copilot.get_gemini_api_key", return_value="fake_key"), patch(
+        "backend.ai_copilot.build_live_data_context", return_value=("", [])
+    ), patch("backend.ai_copilot.retrieve_relevant_chunks", return_value=[]), patch(
+        "backend.ai_copilot.get_token_for_page", return_value="tok_ec"
+    ), patch("backend.ai_copilot._call_gemini_copilot_json", return_value=wrong_llm_resp):
+        chat_res = copilot_chat(CopilotChatRequest(message=prompt, active_tab="remind"), current_user=admin, db=db)
+        act = chat_res["proposed_action"]
+        assert act is not None
+        assert act["payload"]["conversation_id"] == "pzl_764881945463506349_222"
+        assert act["preview"]["page_name"] == "Eztech Consultant"
+
+        # Nếu người dùng yêu cầu gửi trên Page mà khách KHÔNG có hội thoại -> phải báo lỗi rõ, không gửi nhầm Page khác
+        missing_page_prompt = "gửi 0978836385 trên Tuấn Anh Data remind về quyền lợi học viên"
+        miss_res = copilot_chat(
+            CopilotChatRequest(message=missing_page_prompt, active_tab="remind"),
+            current_user=admin,
+            db=db,
+        )
+        assert miss_res["proposed_action"] is None
+        assert "Tuấn Anh Data" in miss_res["reply"]
+    print("test_copilot_chat_template_search_and_strict_page PASSED")
+
+
 if __name__ == "__main__":
     test_whitelist_and_rbac_preview()
     test_execute_checklist_and_reminder()
@@ -504,4 +596,5 @@ if __name__ == "__main__":
     test_class_and_debt_context()
     test_message_templates_crud_and_copilot_send()
     test_weekly_template_learner()
+    test_copilot_chat_template_search_and_strict_page()
     print("ALL AI COPILOT TESTS PASSED!")
