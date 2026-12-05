@@ -17,8 +17,17 @@ import {
   sendCopilotChat,
   executeCopilotAction,
   clearClientApiCache,
+  lookupCopilotConversations,
+  fetchMessageTemplates,
   type CopilotProposedAction,
+  type CopilotConversationOption,
+  type MessageTemplateItem,
 } from '../services/api';
+import {
+  applyPronounAndVars,
+  PRONOUN_OPTIONS,
+  type CustomerPronoun,
+} from './MessageTemplatesDashboard';
 import { showAppToast } from '../utils/toast';
 
 interface FloatingAiCopilotProps {
@@ -102,11 +111,26 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
   activeTabLabel,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [panelMode, setPanelMode] = useState<'chat' | 'send'>('chat');
   const [turns, setTurns] = useState<CopilotTurn[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // State cho chế độ Nhắn tin nhanh (SĐT học viên + Page nhắn tin + Tin nhắn mẫu / Nội dung)
+  const [sendPhone, setSendPhone] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupStudentName, setLookupStudentName] = useState('');
+  const [lookupLop, setLookupLop] = useState('');
+  const [lookupError, setLookupError] = useState('');
+  const [convOptions, setConvOptions] = useState<CopilotConversationOption[]>([]);
+  const [selectedConvId, setSelectedConvId] = useState('');
+  const [sendTemplates, setSendTemplates] = useState<MessageTemplateItem[]>([]);
+  const [selectedTplId, setSelectedTplId] = useState('');
+  const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Chị');
+  const [sendMessage, setSendMessage] = useState('');
+  const [sendingDirect, setSendingDirect] = useState(false);
 
   const handleCopy = async (text: string, id: string) => {
     try {
@@ -145,15 +169,93 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
 
   useEffect(() => {
     const onPrefill = (e: Event) => {
-      const msg = (e as CustomEvent<{ message?: string }>).detail?.message;
-      if (!msg) return;
+      const detail = (e as CustomEvent<{
+        message?: string;
+        mode?: 'chat' | 'send';
+        templateId?: string;
+        rawContent?: string;
+      }>).detail;
+      if (!detail) return;
       setIsOpen(true);
-      setInput(msg);
-      window.requestAnimationFrame(() => inputRef.current?.focus());
+      if (detail.mode === 'send') {
+        setPanelMode('send');
+        if (detail.templateId) setSelectedTplId(detail.templateId);
+        if (detail.message) setSendMessage(detail.message);
+        return;
+      }
+      if (detail.message) {
+        setPanelMode('chat');
+        setInput(detail.message);
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+      }
     };
     window.addEventListener('eztech-copilot-prefill', onPrefill);
     return () => window.removeEventListener('eztech-copilot-prefill', onPrefill);
   }, []);
+
+  useEffect(() => {
+    if (!isOpen || panelMode !== 'send' || sendTemplates.length > 0) return;
+    fetchMessageTemplates()
+      .then((res) => setSendTemplates(res.templates || []))
+      .catch(() => {});
+  }, [isOpen, panelMode, sendTemplates.length]);
+
+  const runPhoneLookup = async (rawPhone: string) => {
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 9) {
+      setConvOptions([]);
+      setSelectedConvId('');
+      setLookupStudentName('');
+      setLookupLop('');
+      setLookupError('');
+      return;
+    }
+    setLookupLoading(true);
+    setLookupError('');
+    try {
+      const res = await lookupCopilotConversations(rawPhone);
+      setConvOptions(res.conversations || []);
+      setSelectedConvId(res.conversations?.[0]?.conversation_id || '');
+      setLookupStudentName(res.student_name || '');
+      setLookupLop(res.lop || '');
+      setLookupError(res.error || (res.conversations?.length ? '' : 'Chưa tìm thấy hội thoại Pancake của SĐT này.'));
+    } catch (err: any) {
+      setLookupError(err?.response?.data?.detail || 'Không thể tra cứu SĐT lúc này.');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const applySelectedTemplate = (tplId: string, pronoun: CustomerPronoun, cusName: string) => {
+    const picked = sendTemplates.find((t) => t.id === tplId);
+    if (!picked) return;
+    setSendMessage(applyPronounAndVars(picked.content, pronoun, cusName));
+  };
+
+  const handleDirectSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const chosenConv = convOptions.find((c) => c.conversation_id === selectedConvId);
+    if (!chosenConv || !sendMessage.trim() || sendingDirect) return;
+    setSendingDirect(true);
+    try {
+      const res = await executeCopilotAction({
+        action_type: 'send_pancake_message',
+        payload: {
+          conversation_id: chosenConv.conversation_id,
+          page_id: chosenConv.page_id,
+          sdt: chosenConv.phone || sendPhone.trim(),
+          message: sendMessage.trim(),
+        },
+      });
+      clearClientApiCache();
+      showAppToast(res.message || 'Đã gửi tin nhắn qua Pancake!', 'success');
+      setSendMessage('');
+    } catch (err: any) {
+      showAppToast(err?.response?.data?.detail || 'Không thể gửi tin nhắn.', 'error');
+    } finally {
+      setSendingDirect(false);
+    }
+  };
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -269,6 +371,33 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
     );
   };
 
+  const updateActionConversation = (turnId: string, opt: CopilotConversationOption) => {
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.id === turnId && t.proposedAction
+          ? {
+              ...t,
+              proposedAction: {
+                ...t.proposedAction,
+                payload: {
+                  ...t.proposedAction.payload,
+                  conversation_id: opt.conversation_id,
+                  page_id: opt.page_id,
+                },
+                preview: {
+                  ...t.proposedAction.preview,
+                  page_name: opt.page_name,
+                  conversation_id: opt.conversation_id,
+                  pancake_url: opt.pancake_url,
+                  has_token: opt.has_token,
+                },
+              },
+            }
+          : t
+      )
+    );
+  };
+
   return (
     <>
       {/* Khung chat nổi */}
@@ -296,7 +425,27 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
-              {turns.length > 0 && (
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 mr-1">
+                <button
+                  type="button"
+                  onClick={() => setPanelMode('chat')}
+                  className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-all cursor-pointer ${
+                    panelMode === 'chat' ? 'gradient-brand text-white shadow-xs' : 'text-slate-500 hover:text-navy'
+                  }`}
+                >
+                  Chat AI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPanelMode('send')}
+                  className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-all cursor-pointer ${
+                    panelMode === 'send' ? 'gradient-brand text-white shadow-xs' : 'text-slate-500 hover:text-navy'
+                  }`}
+                >
+                  Nhắn tin
+                </button>
+              </div>
+              {panelMode === 'chat' && turns.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -321,6 +470,160 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
             </div>
           </div>
 
+          {/* Nội dung: chế độ Nhắn tin (SĐT + Page + Tin nhắn mẫu/Nội dung) hoặc Chat AI */}
+          {panelMode === 'send' ? (
+            <form
+              onSubmit={handleDirectSend}
+              className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3 custom-scrollbar"
+            >
+              <div>
+                <label htmlFor="copilot-send-phone" className="block text-[11px] font-semibold text-navy mb-1">
+                  1. SĐT học viên / khách hàng *
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="copilot-send-phone"
+                    type="text"
+                    required
+                    value={sendPhone}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSendPhone(val);
+                      if (val.replace(/\D/g, '').length >= 10) {
+                        runPhoneLookup(val);
+                      }
+                    }}
+                    placeholder="Nhập SĐT (VD: 0912345678)..."
+                    className="flex-1 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => runPhoneLookup(sendPhone)}
+                    disabled={lookupLoading}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-navy cursor-pointer shrink-0"
+                  >
+                    {lookupLoading ? '...' : 'Tìm Page'}
+                  </button>
+                </div>
+                {lookupStudentName && (
+                  <p className="text-[11px] text-emerald-700 font-medium mt-1">
+                    Học viên: {lookupStudentName}
+                    {lookupLop ? ` • Lớp: ${lookupLop}` : ''}
+                  </p>
+                )}
+                {lookupError && <p className="text-[11px] text-rose-600 mt-1">{lookupError}</p>}
+              </div>
+
+              <div>
+                <label htmlFor="copilot-send-page" className="block text-[11px] font-semibold text-navy mb-1">
+                  2. Page nhắn tin *
+                </label>
+                <select
+                  id="copilot-send-page"
+                  required
+                  value={selectedConvId}
+                  onChange={(e) => setSelectedConvId(e.target.value)}
+                  disabled={convOptions.length === 0}
+                  className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy disabled:opacity-60"
+                >
+                  {convOptions.length === 0 ? (
+                    <option value="">Nhập SĐT để tải các Page của khách...</option>
+                  ) : (
+                    convOptions.map((c) => (
+                      <option key={c.conversation_id} value={c.conversation_id}>
+                        {c.page_name} {!c.has_token ? '(Chưa có Token)' : ''}
+                      </option>
+                    ))
+                  )}
+                </select>
+                {(() => {
+                  const chosen = convOptions.find((c) => c.conversation_id === selectedConvId);
+                  if (!chosen) return null;
+                  return (
+                    <div className="flex items-center justify-between gap-2 mt-1">
+                      {!chosen.has_token ? (
+                        <span className="text-[10.5px] text-amber-700">
+                          Kênh này chưa có Pancake Token.
+                        </span>
+                      ) : (
+                        <span className="text-[10.5px] text-slate-400">Sẵn sàng gửi qua Pancake</span>
+                      )}
+                      {chosen.pancake_url && (
+                        <a
+                          href={chosen.pancake_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[10.5px] text-eztech hover:underline"
+                        >
+                          Mở Pancake ↗
+                        </a>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="copilot-send-tpl" className="text-[11px] font-semibold text-navy">
+                    3. Tin nhắn mẫu &amp; Nội dung *
+                  </label>
+                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-slate-100">
+                    {PRONOUN_OPTIONS.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => {
+                          setSendPronoun(p);
+                          if (selectedTplId) applySelectedTemplate(selectedTplId, p, lookupStudentName);
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                          sendPronoun === p ? 'gradient-brand text-white' : 'text-slate-600 hover:text-navy'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <select
+                  id="copilot-send-tpl"
+                  value={selectedTplId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedTplId(id);
+                    if (id) applySelectedTemplate(id, sendPronoun, lookupStudentName);
+                  }}
+                  className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
+                >
+                  <option value="">-- Chọn từ Kho tin nhắn mẫu (tuỳ chọn) --</option>
+                  {sendTemplates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      [{t.category}] {t.title}
+                    </option>
+                  ))}
+                </select>
+                <textarea
+                  rows={5}
+                  required
+                  value={sendMessage}
+                  onChange={(e) => setSendMessage(e.target.value)}
+                  placeholder="Nhập nội dung tin nhắn gửi tới khách..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={sendingDirect || !selectedConvId || !sendMessage.trim()}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl gradient-brand text-white text-xs font-semibold shadow-sm hover:opacity-95 disabled:opacity-45 cursor-pointer"
+              >
+                {sendingDirect ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                <span>{sendingDirect ? 'Đang gửi qua Pancake...' : 'Gửi tin nhắn ngay'}</span>
+              </button>
+            </form>
+          ) : (
+          <>
           {/* Nội dung hội thoại */}
           <div className="flex-1 overflow-y-auto px-3.5 py-3.5 space-y-3 custom-scrollbar">
             {turns.length === 0 ? (
@@ -476,9 +779,30 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                                 {act.preview.student_name}
                                 {act.preview.phone ? ` • ${act.preview.phone}` : ''}
                               </span>
-                              <span className="px-1.5 py-0.5 rounded bg-eztech-light text-eztech font-semibold text-[10px]">
-                                {act.preview.page_name}
-                              </span>
+                              {act.preview.available_conversations && act.preview.available_conversations.length > 1 ? (
+                                <select
+                                  aria-label="Chọn Page nhắn tin"
+                                  disabled={turn.actionStatus === 'done' || turn.actionStatus === 'executing'}
+                                  value={String(act.payload.conversation_id || '')}
+                                  onChange={(e) => {
+                                    const opt = act.preview?.available_conversations?.find(
+                                      (c) => c.conversation_id === e.target.value
+                                    );
+                                    if (opt) updateActionConversation(turn.id, opt);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-eztech-light text-eztech font-semibold text-[10.5px] border border-eztech-border"
+                                >
+                                  {act.preview.available_conversations.map((c) => (
+                                    <option key={c.conversation_id} value={c.conversation_id}>
+                                      {c.page_name}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-eztech-light text-eztech font-semibold text-[10px]">
+                                  {act.preview.page_name}
+                                </span>
+                              )}
                             </div>
                             {act.preview.has_token === false && (
                               <div className="text-[10.5px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
@@ -600,6 +924,8 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
               </button>
             </div>
           </form>
+          </>
+          )}
         </section>
       )}
 

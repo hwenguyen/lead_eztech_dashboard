@@ -27,6 +27,7 @@ from backend.ai_copilot import (
     _build_copilot_context,
     _validate_and_enrich_action,
     copilot_execute,
+    lookup_copilot_conversations,
 )
 from backend.message_templates import (
     MessageTemplateUpsertPayload,
@@ -365,7 +366,8 @@ def test_message_templates_crud_and_copilot_send():
 
     # 2. Copilot send_pancake_message: RBAC theo Sale phụ trách + gọi PancakeClient.send_message
     lead = DimLead(customer_id="cust_1", name="Chị Lan", phone_number="0912345678", page_id="pzl_123")
-    db.add(lead)
+    lead_fb = DimLead(customer_id="cust_2", name="Chị Lan", phone_number="0912345678", page_id="fb_999")
+    db.add_all([lead, lead_fb])
     db.flush()
     act = FactLeadActivity(
         lead_id=lead.id,
@@ -373,10 +375,20 @@ def test_message_templates_crud_and_copilot_send():
         assigned_users="Nguyễn Văn A",
         is_contacted=False,
     )
-    db.add(act)
+    act_fb = FactLeadActivity(
+        lead_id=lead_fb.id,
+        conversation_id="fb_999_111",
+        assigned_users="Nguyễn Văn A",
+        is_contacted=False,
+    )
+    db.add_all([act, act_fb])
     db.commit()
 
     with patch("backend.ai_copilot.get_token_for_page", return_value="tok_demo"):
+        # Tra cứu theo SĐT trả về đầy đủ cả 2 Page + tên học viên + lớp
+        lk = lookup_copilot_conversations("0912345678", current_user=sale_a, db=db)
+        assert len(lk["conversations"]) == 2 and lk["student_name"] == "Lê Minh Học Viên" and lk["lop"] == "K17"
+
         # Sale B không phụ trách khách này -> bị chặn
         p_block, e_block = _validate_and_enrich_action(
             db,
@@ -385,7 +397,16 @@ def test_message_templates_crud_and_copilot_send():
         )
         assert p_block is None and e_block is not None
 
-        # Sale A phụ trách -> hợp lệ
+        # Chọn đúng page_id=fb_999 -> gửi qua fb_999_111 và liệt kê đủ available_conversations
+        p_fb, e_fb = _validate_and_enrich_action(
+            db,
+            sale_a,
+            {"type": "send_pancake_message", "payload": {"sdt": "0912345678", "page_id": "fb_999", "message": "Chào chị Lan"}},
+        )
+        assert e_fb is None and p_fb["payload"]["conversation_id"] == "fb_999_111"
+        assert len(p_fb["preview"]["available_conversations"]) == 2
+
+        # Sale A gửi mặc định (ưu tiên Zalo) -> hợp lệ
         p_ok, e_ok = _validate_and_enrich_action(
             db,
             sale_a,

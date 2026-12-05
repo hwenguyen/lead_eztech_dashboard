@@ -1823,6 +1823,16 @@ export type CopilotActionType =
   | 'update_student'
   | 'send_pancake_message';
 
+export interface CopilotConversationOption {
+  conversation_id: string;
+  page_id: string;
+  page_name: string;
+  customer_name: string;
+  phone: string;
+  pancake_url: string;
+  has_token: boolean;
+}
+
 export interface CopilotProposedAction {
   type: CopilotActionType;
   title: string;
@@ -1845,9 +1855,25 @@ export interface CopilotProposedAction {
     pancake_url?: string;
     message?: string;
     has_token?: boolean;
+    available_conversations?: CopilotConversationOption[];
     changes?: { field: string; label: string; old_value: string; new_value: string }[];
   };
 }
+
+export interface CopilotLookupResponse {
+  phone: string;
+  student_name: string;
+  lop?: string;
+  conversations: CopilotConversationOption[];
+  error?: string | null;
+}
+
+export const lookupCopilotConversations = async (phone: string): Promise<CopilotLookupResponse> => {
+  const res = await apiClient.get<CopilotLookupResponse>('/ai/copilot/lookup-conversations', {
+    params: { phone },
+  });
+  return res.data;
+};
 
 export interface MessageTemplateItem {
   id: string;

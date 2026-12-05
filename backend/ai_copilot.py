@@ -588,14 +588,15 @@ def _resolve_target_owner(
     return target[0], (target[1] or target[2]).strip(), None
 
 
-def _resolve_target_conversation(
+def _find_eligible_conversations(
     db: Session,
     user: AppUser,
-    conv_id: Optional[str],
-    sdt: Optional[str],
-) -> Tuple[Optional[Tuple[FactLeadActivity, DimLead]], Optional[str]]:
+    conv_id: Optional[str] = None,
+    sdt: Optional[str] = None,
+    page_id: Optional[str] = None,
+) -> Tuple[List[Tuple[FactLeadActivity, DimLead]], Optional[str]]:
     if not (has_tab_access(user, "remind") or has_tab_access(user, "bot")):
-        return None, "Bạn không có quyền gửi tin nhắn khách hàng."
+        return [], "Bạn không có quyền gửi tin nhắn khách hàng."
 
     rows: List[Tuple[FactLeadActivity, DimLead]] = []
     if conv_id:
@@ -614,11 +615,11 @@ def _resolve_target_conversation(
                 .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
                 .filter(DimLead.phone_number == phone)
                 .order_by(desc(FactLeadActivity.contacted_at), desc(FactLeadActivity.id))
-                .limit(10)
+                .limit(15)
                 .all()
             )
     if not rows:
-        return None, "Không tìm thấy hội thoại Pancake của khách hàng này trong hệ thống."
+        return [], "Không tìm thấy hội thoại Pancake của khách hàng này trong hệ thống."
 
     perms = get_user_permissions(user)
     emp_name = (user.full_name or user.username).strip()
@@ -631,9 +632,8 @@ def _resolve_target_conversation(
         if not need_scope or employee_matches_field(act_row.assigned_users, emp_name, {user.username})
     ]
     if not eligible:
-        return None, "Bạn chỉ được gửi tin nhắn cho khách hàng thuộc phạm vi cá nhân phụ trách."
+        return [], "Bạn chỉ được gửi tin nhắn cho khách hàng thuộc phạm vi cá nhân phụ trách."
 
-    # Ưu tiên hội thoại Zalo hoặc hội thoại tương tác gần nhất
     eligible.sort(
         key=lambda pair: (
             1 if is_zalo_channel(pair[0].conversation_id, pair[1].page_id) else 0,
@@ -641,7 +641,47 @@ def _resolve_target_conversation(
         ),
         reverse=True,
     )
-    return eligible[0], None
+
+    if page_id and not conv_id:
+        pid_target = str(page_id).strip().lower()
+        page_matched = [
+            pair for pair in eligible
+            if (pair[1].page_id or "").strip().lower() == pid_target
+            or (resolve_canonical_page_name(pair[1].page_id) or "").strip().lower() == pid_target
+        ]
+        if page_matched:
+            return page_matched, None
+
+    return eligible, None
+
+
+def _resolve_target_conversation(
+    db: Session,
+    user: AppUser,
+    conv_id: Optional[str],
+    sdt: Optional[str],
+    page_id: Optional[str] = None,
+) -> Tuple[Optional[Tuple[FactLeadActivity, DimLead]], List[Tuple[FactLeadActivity, DimLead]], Optional[str]]:
+    eligible, err = _find_eligible_conversations(db, user, conv_id=conv_id, sdt=sdt, page_id=page_id)
+    if err or not eligible:
+        return None, [], err
+    all_for_phone = eligible
+    if sdt:
+        all_for_phone, _ = _find_eligible_conversations(db, user, conv_id=None, sdt=sdt, page_id=None)
+    return eligible[0], (all_for_phone or eligible), None
+
+
+def _serialize_conversation_option(act_row: FactLeadActivity, lead_row: DimLead) -> Dict[str, Any]:
+    api_page_id = resolve_api_page_id(lead_row.page_id, act_row.conversation_id)
+    return {
+        "conversation_id": act_row.conversation_id,
+        "page_id": lead_row.page_id,
+        "page_name": resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id,
+        "customer_name": lead_row.name or "(Khách hàng)",
+        "phone": lead_row.phone_number or "",
+        "pancake_url": build_pancake_url(lead_row.page_id, act_row.conversation_id) or "",
+        "has_token": bool(get_token_for_page(api_page_id, act_row.conversation_id)),
+    }
 
 
 def _validate_and_enrich_action(
@@ -862,37 +902,64 @@ def _validate_and_enrich_action(
         msg_text = str(payload.get("message") or "").strip()
         if not msg_text:
             return None, "Nội dung tin nhắn gửi khách không được để trống."
-        pair, err = _resolve_target_conversation(
-            db, user, payload.get("conversation_id"), payload.get("sdt")
+        pair, all_pairs, err = _resolve_target_conversation(
+            db, user, payload.get("conversation_id"), payload.get("sdt"), payload.get("page_id")
         )
         if err or not pair:
             return None, err
         act_row, lead_row = pair
-        api_page_id = resolve_api_page_id(lead_row.page_id, act_row.conversation_id)
-        has_token = bool(get_token_for_page(api_page_id, act_row.conversation_id))
-        page_name = resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id
-        pancake_url = build_pancake_url(lead_row.page_id, act_row.conversation_id) or ""
+        opt = _serialize_conversation_option(act_row, lead_row)
         return {
             "type": "send_pancake_message",
-            "title": title or f"Gửi tin tới {lead_row.name or lead_row.phone_number} ({page_name})",
+            "title": title or f"Gửi tin tới {opt['customer_name']} ({opt['page_name']})",
             "payload": {
                 "conversation_id": act_row.conversation_id,
                 "page_id": lead_row.page_id,
-                "sdt": lead_row.phone_number or "",
+                "sdt": opt["phone"],
                 "message": msg_text,
             },
             "preview": {
-                "student_name": lead_row.name or "(Khách hàng)",
-                "phone": lead_row.phone_number or "",
-                "page_name": page_name,
-                "conversation_id": act_row.conversation_id,
-                "pancake_url": pancake_url,
+                "student_name": opt["customer_name"],
+                "phone": opt["phone"],
+                "page_name": opt["page_name"],
+                "conversation_id": opt["conversation_id"],
+                "pancake_url": opt["pancake_url"],
                 "message": msg_text,
-                "has_token": has_token,
+                "has_token": opt["has_token"],
+                "available_conversations": [_serialize_conversation_option(a, l) for a, l in all_pairs[:8]],
             },
         }, None
 
     return None, None
+
+
+@router.get("/lookup-conversations")
+def lookup_copilot_conversations(
+    phone: str,
+    current_user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Tra cứu nhanh học viên + các Page Pancake có hội thoại theo SĐT cho form Nhắn tin AI."""
+    norm_phone = normalize_phone(phone)
+    if not norm_phone:
+        return {"phone": "", "student_name": "", "conversations": [], "error": "Số điện thoại chưa hợp lệ."}
+
+    deal = (
+        db.query(SalesDeal)
+        .filter(_active_sales_filter(), SalesDeal.sdt == norm_phone)
+        .order_by(desc(SalesDeal.ngay_thu), desc(SalesDeal.id))
+        .first()
+    )
+    eligible, err = _find_eligible_conversations(db, current_user, sdt=norm_phone)
+    convs = [_serialize_conversation_option(a, l) for a, l in eligible[:10]]
+    student_name = (deal.ho_ten if deal else "") or (convs[0]["customer_name"] if convs else "")
+    return {
+        "phone": norm_phone,
+        "student_name": student_name,
+        "lop": deal.lop if deal else "",
+        "conversations": convs,
+        "error": err if not convs else None,
+    }
 
 
 @router.post("/chat")
@@ -1189,8 +1256,8 @@ def copilot_execute(
         if len(msg_text) > 3500:
             raise HTTPException(status_code=400, detail="Nội dung tin nhắn vượt quá 3500 ký tự.")
 
-        pair, err = _resolve_target_conversation(
-            db, current_user, req.payload.get("conversation_id"), req.payload.get("sdt")
+        pair, _, err = _resolve_target_conversation(
+            db, current_user, req.payload.get("conversation_id"), req.payload.get("sdt"), req.payload.get("page_id")
         )
         if err or not pair:
             raise HTTPException(status_code=403 if "phạm vi" in (err or "") or "quyền" in (err or "") else 404, detail=err or "Không tìm thấy hội thoại.")

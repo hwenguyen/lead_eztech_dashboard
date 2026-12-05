@@ -39,10 +39,10 @@ const QUICK_VARS = [
   { label: 'Spintax Chào', tag: '{Dạ chào|Em chào|Chào}' },
 ];
 
-type CustomerPronoun = 'Anh' | 'Chị' | 'Em' | 'Anh/Chị';
-const PRONOUN_OPTIONS: CustomerPronoun[] = ['Anh', 'Chị', 'Em', 'Anh/Chị'];
+export type CustomerPronoun = 'Anh' | 'Chị' | 'Em' | 'Anh/Chị';
+export const PRONOUN_OPTIONS: CustomerPronoun[] = ['Anh', 'Chị', 'Em', 'Anh/Chị'];
 
-function applyPronounAndVars(
+export function applyPronounAndVars(
   content: string,
   pronoun: CustomerPronoun,
   customerName = ''
@@ -181,11 +181,13 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
   };
 
   const handleSendSingleViaCopilot = (tpl: MessageTemplateItem) => {
-    const textToUse = renderSampleText(tpl.content);
     window.dispatchEvent(
       new CustomEvent('eztech-copilot-prefill', {
         detail: {
-          message: `Gửi tin nhắn cho SĐT [điền SĐT khách] với nội dung:\n${textToUse}`,
+          mode: 'send',
+          templateId: tpl.id,
+          rawContent: tpl.content,
+          message: applyPronounAndVars(tpl.content, 'Chị', ''),
         },
       })
     );
