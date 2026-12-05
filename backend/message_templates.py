@@ -222,6 +222,9 @@ DEFAULT_MESSAGE_TEMPLATES: List[Dict[str, Any]] = [
 ]
 
 
+DEFAULT_TEMPLATE_IDS = {t["id"] for t in DEFAULT_MESSAGE_TEMPLATES}
+
+
 class MessageTemplateUpsertPayload(BaseModel):
     id: Optional[str] = None
     title: str = Field(..., min_length=1, max_length=160)
@@ -229,23 +232,51 @@ class MessageTemplateUpsertPayload(BaseModel):
     content: str = Field(..., min_length=1, max_length=4000)
 
 
-def _read_templates_raw(db: Session) -> List[Dict[str, Any]]:
+def _read_store(db: Session) -> tuple[List[Dict[str, Any]], List[str]]:
     cfg = db.query(AppConfig).filter(AppConfig.config_key == MESSAGE_TEMPLATES_CONFIG_KEY).first()
+    items: Optional[List[Dict[str, Any]]] = None
+    dismissed: List[str] = []
+
     if cfg and cfg.config_value:
         try:
             parsed = json.loads(cfg.config_value)
             if isinstance(parsed, list):
-                return [item for item in parsed if isinstance(item, dict) and item.get("id")]
+                items = [item for item in parsed if isinstance(item, dict) and item.get("id")]
+            elif isinstance(parsed, dict):
+                raw_items = parsed.get("templates")
+                raw_dismissed = parsed.get("dismissed_defaults")
+                if isinstance(raw_items, list):
+                    items = [item for item in raw_items if isinstance(item, dict) and item.get("id")]
+                if isinstance(raw_dismissed, list):
+                    dismissed = [str(x) for x in raw_dismissed if x]
         except Exception:
-            pass
-    # Seed mặc định lần đầu khi chưa có dữ liệu
-    seeded = [dict(t, updated_at=get_vn_now().strftime("%Y-%m-%d %H:%M")) for t in DEFAULT_MESSAGE_TEMPLATES]
-    _write_templates_raw(db, seeded)
-    return seeded
+            items = None
+
+    now_str = get_vn_now().strftime("%Y-%m-%d %H:%M")
+    if items is None:
+        seeded = [dict(t, updated_at=now_str) for t in DEFAULT_MESSAGE_TEMPLATES]
+        _write_store(db, seeded, [])
+        return seeded, []
+
+    # Tự động nạp các mẫu mặc định/RAG mới còn thiếu vào kho (bỏ qua mẫu đã chủ động xóa)
+    existing_ids = {t.get("id") for t in items}
+    dismissed_set = set(dismissed)
+    added = False
+    for d in DEFAULT_MESSAGE_TEMPLATES:
+        if d["id"] not in existing_ids and d["id"] not in dismissed_set:
+            items.append({**d, "updated_at": now_str})
+            added = True
+    if added:
+        _write_store(db, items, dismissed)
+    return items, dismissed
 
 
-def _write_templates_raw(db: Session, items: List[Dict[str, Any]]) -> None:
-    payload_str = json.dumps(items, ensure_ascii=False)
+def _write_store(db: Session, items: List[Dict[str, Any]], dismissed: Optional[List[str]] = None) -> None:
+    payload_obj = {
+        "templates": items,
+        "dismissed_defaults": list(dict.fromkeys(dismissed or [])),
+    }
+    payload_str = json.dumps(payload_obj, ensure_ascii=False)
     cfg = db.query(AppConfig).filter(AppConfig.config_key == MESSAGE_TEMPLATES_CONFIG_KEY).first()
     now_vn = get_vn_now()
     if cfg:
@@ -260,6 +291,16 @@ def _write_templates_raw(db: Session, items: List[Dict[str, Any]]) -> None:
             )
         )
     db.commit()
+
+
+def _read_templates_raw(db: Session) -> List[Dict[str, Any]]:
+    items, _ = _read_store(db)
+    return items
+
+
+def _write_templates_raw(db: Session, items: List[Dict[str, Any]]) -> None:
+    _, dismissed = _read_store(db)
+    _write_store(db, items, dismissed)
 
 
 def get_message_templates(db: Session) -> List[Dict[str, Any]]:
@@ -332,7 +373,7 @@ def delete_message_template(
     current_user: AppUser = Depends(require_tab_access("message_templates")),
     db: Session = Depends(get_db),
 ):
-    templates = _read_templates_raw(db)
+    templates, dismissed = _read_store(db)
     is_admin = get_user_permissions(current_user)["is_admin"]
     found = next((t for t in templates if t.get("id") == tpl_id), None)
     if not found:
@@ -343,7 +384,9 @@ def delete_message_template(
         raise HTTPException(status_code=403, detail="Chỉ Admin hoặc người tạo mới được xóa mẫu này.")
 
     remaining = [t for t in templates if t.get("id") != tpl_id]
-    _write_templates_raw(db, remaining)
+    if tpl_id in DEFAULT_TEMPLATE_IDS and tpl_id not in dismissed:
+        dismissed = [*dismissed, tpl_id]
+    _write_store(db, remaining, dismissed)
     return {"ok": True, "templates": remaining}
 
 
@@ -352,7 +395,7 @@ def reset_default_templates(
     _: AppUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    existing = _read_templates_raw(db)
+    existing, _ = _read_store(db)
     existing_ids = {t.get("id") for t in existing}
     now_str = get_vn_now().strftime("%Y-%m-%d %H:%M")
     merged = list(existing)
@@ -361,5 +404,5 @@ def reset_default_templates(
         if d["id"] not in existing_ids:
             merged.append({**d, "updated_at": now_str})
             added += 1
-    _write_templates_raw(db, merged)
+    _write_store(db, merged, [])
     return {"ok": True, "added": added, "templates": merged}

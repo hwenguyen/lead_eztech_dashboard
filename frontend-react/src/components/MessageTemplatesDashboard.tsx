@@ -39,14 +39,32 @@ const QUICK_VARS = [
   { label: 'Spintax Chào', tag: '{Dạ chào|Em chào|Chào}' },
 ];
 
-function renderSampleText(content: string): string {
+type CustomerPronoun = 'Anh' | 'Chị' | 'Em' | 'Anh/Chị';
+const PRONOUN_OPTIONS: CustomerPronoun[] = ['Anh', 'Chị', 'Em', 'Anh/Chị'];
+
+function applyPronounAndVars(
+  content: string,
+  pronoun: CustomerPronoun,
+  customerName = ''
+): string {
+  const upper = pronoun;
+  const lower = pronoun === 'Anh/Chị' ? 'anh/chị' : pronoun.toLowerCase();
+  const cleanName = customerName.trim();
+
   return content
     .replace(/\{([^{}|]+\|[^{}]+)\}/g, (_, opts: string) => opts.split('|')[0] || '')
-    .replace(/\{gender_title\}/g, 'Chị')
-    .replace(/\{gender_title_lower\}/g, 'chị')
-    .replace(/\{name\}/g, 'Minh')
+    .replace(/\{gender_title\}/g, upper)
+    .replace(/\{gender_title_lower\}/g, lower)
+    .replace(/[ \t]*\{name\}/g, cleanName ? ` ${cleanName}` : '')
     .replace(/\{phone\}/g, '0912345678')
-    .replace(/\{staff\}/g, 'Hiền Minh');
+    .replace(/\{staff\}/g, 'Hiền Minh')
+    .replace(/[ \t]+([,.!?:;])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function renderSampleText(content: string): string {
+  return applyPronounAndVars(content, 'Chị', 'Minh');
 }
 
 export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps> = ({
@@ -63,7 +81,7 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
   const [previewSample, setPreviewSample] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Modal state
+  // Modal thêm/sửa mẫu
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [formTitle, setFormTitle] = useState('');
@@ -71,6 +89,12 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
   const [formContent, setFormContent] = useState('');
   const [saving, setSaving] = useState(false);
   const contentRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Modal chỉnh sửa nhanh & chọn ngôi xưng khi bấm Sao chép
+  const [copyTpl, setCopyTpl] = useState<MessageTemplateItem | null>(null);
+  const [copyPronoun, setCopyPronoun] = useState<CustomerPronoun>('Chị');
+  const [copyCustomerName, setCopyCustomerName] = useState<string>('');
+  const [copyDraftText, setCopyDraftText] = useState<string>('');
 
   const loadTemplates = async () => {
     setLoading(true);
@@ -102,13 +126,36 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
     });
   }, [templates, selectedCategory, searchQuery]);
 
-  const handleCopy = async (tpl: MessageTemplateItem) => {
-    const textToCopy = previewSample ? renderSampleText(tpl.content) : tpl.content;
+  const handleOpenCopyEditor = (tpl: MessageTemplateItem) => {
+    const initialPronoun: CustomerPronoun = 'Chị';
+    setCopyTpl(tpl);
+    setCopyPronoun(initialPronoun);
+    setCopyCustomerName('');
+    setCopyDraftText(applyPronounAndVars(tpl.content, initialPronoun, ''));
+  };
+
+  const handleChangeCopyPronoun = (nextPronoun: CustomerPronoun) => {
+    setCopyPronoun(nextPronoun);
+    if (copyTpl) {
+      setCopyDraftText(applyPronounAndVars(copyTpl.content, nextPronoun, copyCustomerName));
+    }
+  };
+
+  const handleChangeCopyName = (nextName: string) => {
+    setCopyCustomerName(nextName);
+    if (copyTpl) {
+      setCopyDraftText(applyPronounAndVars(copyTpl.content, copyPronoun, nextName));
+    }
+  };
+
+  const handleConfirmCopy = async () => {
+    if (!copyTpl || !copyDraftText.trim()) return;
     try {
-      await navigator.clipboard.writeText(textToCopy);
-      setCopiedId(tpl.id);
-      showAppToast(`Đã sao chép "${tpl.title}"`, 'success');
-      window.setTimeout(() => setCopiedId((prev) => (prev === tpl.id ? null : prev)), 1800);
+      await navigator.clipboard.writeText(copyDraftText);
+      setCopiedId(copyTpl.id);
+      showAppToast(`Đã sao chép "${copyTpl.title}" (${copyPronoun})`, 'success');
+      setCopyTpl(null);
+      window.setTimeout(() => setCopiedId((prev) => (prev === copyTpl.id ? null : prev)), 1800);
     } catch {
       showAppToast('Trình duyệt không hỗ trợ sao chép tự động.', 'error');
     }
@@ -376,7 +423,7 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleCopy(tpl)}
+                      onClick={() => handleOpenCopyEditor(tpl)}
                       className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
                         isCopied
                           ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
@@ -526,6 +573,114 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
             </button>
           </div>
         </form>
+      </AccessibleModal>
+
+      {/* Modal chỉnh sửa nhanh, chọn ngôi xưng & sao chép */}
+      <AccessibleModal
+        isOpen={Boolean(copyTpl)}
+        onClose={() => setCopyTpl(null)}
+        labelledBy="copy-editor-heading"
+        contentClassName="bg-white rounded-2xl border border-slate-200 shadow-card-hover w-full max-w-2xl p-5 space-y-4"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <span className="inline-block px-2 py-0.5 rounded-md bg-eztech-light text-eztech text-[10.5px] font-semibold mb-1">
+              {copyTpl?.category}
+            </span>
+            <h4 id="copy-editor-heading" className="text-sm font-bold text-navy">
+              Chỉnh sửa &amp; Sao chép: {copyTpl?.title}
+            </h4>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCopyTpl(null)}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-navy hover:bg-slate-100 cursor-pointer"
+            aria-label="Đóng"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div className="space-y-1">
+            <span className="block text-[11px] font-semibold text-slate-600">Chọn ngôi xưng khách:</span>
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-white border border-slate-200">
+              {PRONOUN_OPTIONS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => handleChangeCopyPronoun(p)}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                    copyPronoun === p
+                      ? 'gradient-brand text-white shadow-xs'
+                      : 'text-slate-600 hover:text-navy hover:bg-slate-100'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex-1 min-w-[180px] space-y-1">
+            <label htmlFor="copy-customer-name" className="block text-[11px] font-semibold text-slate-600">
+              Tên khách hàng (tuỳ chọn):
+            </label>
+            <input
+              id="copy-customer-name"
+              type="text"
+              value={copyCustomerName}
+              onChange={(e) => handleChangeCopyName(e.target.value)}
+              placeholder="VD: Minh, Lan... (để trống nếu không cần tên)"
+              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
+            />
+          </div>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <label htmlFor="copy-editor-textarea" className="text-xs font-semibold text-navy">
+              Nội dung tin nhắn (có thể sửa trực tiếp trước khi copy)
+            </label>
+            <span className="text-[11px] text-slate-400 font-mono">{copyDraftText.length} ký tự</span>
+          </div>
+          <textarea
+            id="copy-editor-textarea"
+            rows={9}
+            value={copyDraftText}
+            onChange={(e) => setCopyDraftText(e.target.value)}
+            className="w-full px-3.5 py-2.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => copyTpl && setCopyDraftText(applyPronounAndVars(copyTpl.content, copyPronoun, copyCustomerName))}
+            className="px-3 py-2 rounded-xl text-xs font-medium text-slate-500 hover:text-navy hover:bg-slate-100 flex items-center gap-1.5 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Đặt lại theo mẫu</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCopyTpl(null)}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+            >
+              Đóng
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmCopy}
+              className="px-4 py-2 rounded-xl text-xs font-semibold gradient-brand text-white shadow-sm hover:opacity-95 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Sao chép tin nhắn</span>
+            </button>
+          </div>
+        </div>
       </AccessibleModal>
     </div>
   );
