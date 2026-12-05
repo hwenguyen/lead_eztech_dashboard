@@ -56,18 +56,18 @@ def get_vn_now() -> datetime:
 _CACHE_LOCK = threading.Lock()
 _DEALS_CACHE: Optional[List[Dict[str, Any]]] = None
 _DEALS_CACHE_TS: float = 0.0
-DEALS_CACHE_TTL = 1800  # 30 phút (cập nhật tức thì khi có ghi mới / webhook)
+DEALS_CACHE_TTL = 14400  # 4 giờ (cập nhật tức thì khi có ghi mới / xóa / webhook)
 
 _LISTS_CACHE: Optional[Dict[str, List[str]]] = None
 _LISTS_CACHE_TS: float = 0.0
-LISTS_CACHE_TTL = 1800  # 30 phút
+LISTS_CACHE_TTL = 14400  # 4 giờ
 
 _LOGS_CACHE: Optional[List[Dict[str, Any]]] = None
 _LOGS_CACHE_TS: float = 0.0
-LOGS_CACHE_TTL = 1800  # 30 phút
+LOGS_CACHE_TTL = 14400  # 4 giờ
 
 _PANCAKE_PHONE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-PANCAKE_PHONE_TTL = 1800  # 30 phút
+PANCAKE_PHONE_TTL = 3600  # 60 phút
 
 _LAST_SYNCED_DEAL_WIN_ID: int = -1
 _LAST_SYNC_CHECK_TS: float = 0.0
@@ -410,7 +410,7 @@ def sync_from_deal_wins(db: Session, force: bool = False, skip_dim_sync: bool = 
         return 0
 
     if force and not skip_dim_sync:
-        sync_all_deals_with_dim_leads(db, full_scan=True)
+        sync_all_deals_with_dim_leads(db, full_scan=False)
 
     max_dw_id = db.query(func.max(DealWin.id)).scalar() or 0
     _LAST_SYNC_CHECK_TS = now_ts

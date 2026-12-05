@@ -3,7 +3,7 @@ import axios from 'axios';
 // Client In-Memory & Session Cache: Chuyển tab & F5 tức thì (<0.01s), giảm 95% request, tiết kiệm tối đa Neon Egress
 const _CLIENT_CACHE = new Map<string, { time: number; data: any }>();
 const _INFLIGHT_REQUESTS = new Map<string, Promise<any>>();
-const CLIENT_CACHE_TTL = 5 * 60 * 1000; // 5 phút
+const CLIENT_CACHE_TTL = 10 * 60 * 1000; // 10 phút (tự xóa khi có thao tác ghi)
 const SESSION_CACHE_PREFIX = 'ez_cache_';
 
 // Các endpoint realtime / nhạy cảm (cookie/token) tuyệt đối KHÔNG cache phía client

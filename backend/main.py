@@ -375,7 +375,7 @@ def startup_event():
         except Exception as w_err:
             logger.warning(f"Background warmup deals cache skipped: {w_err}")
 
-    if os.getenv("SKIP_WARMUP_CACHE", "").strip().lower() not in ("true", "1", "yes"):
+    if os.getenv("ENABLE_WARMUP_CACHE", "").strip().lower() in ("true", "1", "yes"):
         threading.Thread(target=_warmup_deals_cache_bg, daemon=True).start()
 
     # Ngăn chặn tự động tải toàn bộ bảng raw_conversations khi Render khởi động lại (bảo vệ băng thông Neon).
@@ -720,15 +720,15 @@ _REMIND_TTL = 3600.0  # 60 phút TTL cache (xóa sau mỗi lần ETL) để ti�
 
 _LAST_MSG_CACHE: Dict[str, Tuple[float, Optional[str]]] = {}
 _LAST_MSG_LOCK = threading.Lock()
-_LAST_MSG_TTL = 1800.0  # 30 phút cache tin nhắn cuối
+_LAST_MSG_TTL = 3600.0  # 60 phút cache tin nhắn cuối
 
 _TAG_TL_CACHE: Dict[str, Tuple[float, List[dict]]] = {}
 _TAG_TL_LOCK = threading.Lock()
-_TAG_TL_TTL = 1800.0  # 30 phút cache tag_timeline theo từng hội thoại
+_TAG_TL_TTL = 3600.0  # 60 phút cache tag_timeline theo từng hội thoại
 
 _DEAL_CACHE: Dict[str, Tuple[float, Any]] = {}
 _DEAL_CACHE_LOCK = threading.Lock()
-_DEAL_CACHE_TTL = 1800.0  # 30 phút cache cho Deal Win (xóa tức thì khi có webhook / sync)
+_DEAL_CACHE_TTL = 3600.0  # 60 phút cache cho Deal Win (xóa tức thì khi có webhook / sync)
 
 def _fetch_tag_timelines(db: Session, conv_ids: List[str]) -> Dict[str, List[dict]]:
     """Chỉ tải cột JSON tag_timeline cho đúng 15-20 hội thoại hiển thị trên trang hiện tại (tiết kiệm 99.9% Egress)."""
@@ -972,18 +972,42 @@ def get_remind_leads(
     employee = resolve_scoped_employee(current_user, "remind", employee)
     now_vn = datetime.now(VN_TZ).replace(tzinfo=None)
 
-    # 1. Cache toàn bộ bảng hoạt động trong RAM (TTL 15 phút) với single-flight lock:
-    # KHÔNG tải cột JSON tag_timeline (5.2 MB) ở đây để tiết kiệm >90% băng thông Neon; chỉ tải cho 20 dòng trang hiện tại.
+    # Chuẩn hóa filter tag & page để đẩy thẳng vào SQL WHERE (tránh kéo full 30.000+ dòng từ Neon khi lọc tag=Remind)
+    clean_tag = tag.strip().lower() if (tag and tag.strip() and tag.strip().lower() != "all") else ""
+    possible_pids = None
+    page_cache_key = "all"
+    if page_id and page_id.strip():
+        clean_pid = page_id.strip()
+        canonical_name = resolve_canonical_page_name(clean_pid, fallback=clean_pid)
+        possible_pids = {clean_pid, canonical_name}
+        for k, v in KNOWN_PAGE_NAMES.items():
+            if v == canonical_name or k == clean_pid:
+                possible_pids.add(k)
+                possible_pids.add(v)
+        page_cache_key = canonical_name
+
+    remind_cache_key = f"{clean_tag or 'all'}|{page_cache_key}"
+
+    # 1. Cache kết quả theo (tag, page) trong RAM (TTL 60 phút) với single-flight lock:
+    # KHÔNG tải cột JSON tag_timeline (5.2 MB) ở đây; chỉ tải cho 20 dòng trang hiện tại.
     with _REMIND_LOCK:
         now_ts = time.time()
-        all_rows = None
-        if "ALL" in _REMIND_CACHE:
-            ts, cached_rows = _REMIND_CACHE["ALL"]
+        rows = None
+        if remind_cache_key in _REMIND_CACHE:
+            ts, cached_rows = _REMIND_CACHE[remind_cache_key]
             if now_ts - ts < _REMIND_TTL:
-                all_rows = cached_rows
+                rows = cached_rows
+        elif "all|all" in _REMIND_CACHE:
+            ts, all_cached = _REMIND_CACHE["all|all"]
+            if now_ts - ts < _REMIND_TTL:
+                rows = all_cached
+                if clean_tag:
+                    rows = [r for r in rows if r.status_tag and clean_tag in r.status_tag.lower()]
+                if possible_pids is not None:
+                    rows = [r for r in rows if r.page_id in possible_pids]
 
-        if all_rows is None:
-            all_rows = db.query(
+        if rows is None:
+            q = db.query(
                 FactLeadActivity.id.label('activity_id'),
                 FactLeadActivity.conversation_id,
                 FactLeadActivity.status_tag,
@@ -997,26 +1021,19 @@ def get_remind_leads(
                 DimLead.first_created_at
             ).join(DimLead, FactLeadActivity.lead_id == DimLead.id).filter(
                 ~FactLeadActivity.conversation_id.like("pzl_g_%")
-            ).all()
-            _REMIND_CACHE["ALL"] = (now_ts, all_rows)
-
-    rows = all_rows
-
-    # Lọc theo Tag trong RAM nếu có và không phải 'all'
-    if tag and tag.strip() and tag.strip().lower() != 'all':
-        clean_tag = tag.strip().lower()
-        rows = [r for r in rows if r.status_tag and clean_tag in r.status_tag.lower()]
-
-    # Lọc theo Page trong RAM nếu có
-    if page_id and page_id.strip():
-        clean_pid = page_id.strip()
-        canonical_name = resolve_canonical_page_name(clean_pid, fallback=clean_pid)
-        possible_pids = {clean_pid, canonical_name}
-        for k, v in KNOWN_PAGE_NAMES.items():
-            if v == canonical_name or k == clean_pid:
-                possible_pids.add(k)
-                possible_pids.add(v)
-        rows = [r for r in rows if r.page_id in possible_pids]
+            )
+            if clean_tag:
+                q = q.filter(FactLeadActivity.status_tag.ilike(f"%{clean_tag}%"))
+            if possible_pids is not None:
+                q = q.filter(DimLead.page_id.in_(list(possible_pids)))
+            rows = q.all()
+            if len(_REMIND_CACHE) >= 50:
+                expired_keys = [k for k, (t, _) in _REMIND_CACHE.items() if now_ts - t >= _REMIND_TTL]
+                for k in expired_keys:
+                    _REMIND_CACHE.pop(k, None)
+                if len(_REMIND_CACHE) >= 50:
+                    _REMIND_CACHE.pop(next(iter(_REMIND_CACHE)), None)
+            _REMIND_CACHE[remind_cache_key] = (now_ts, rows)
 
     # Lọc theo Nhân viên trong RAM nếu có
     if employee and employee.strip():

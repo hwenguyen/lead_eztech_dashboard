@@ -684,7 +684,7 @@ ZALO_PAGE_IDS_MAP = {
 _PAGE_TAGS_CACHE: Dict[str, Any] = {"ts": 0.0, "pages": None, "tags_by_page": None}
 _LEAD_FILTERS_CACHE: Dict[int, Tuple[float, Dict[str, List[str]]]] = {}
 _ADDED_TAG_CACHE: Dict[int, Tuple[float, set]] = {}
-_ADD_FRIEND_CACHE_TTL = 1800.0  # 30 phút (xóa tự động sau mỗi lần ETL)
+_ADD_FRIEND_CACHE_TTL = 3600.0  # 60 phút (xóa tự động sau mỗi lần ETL)
 
 
 def clear_add_friend_cache():

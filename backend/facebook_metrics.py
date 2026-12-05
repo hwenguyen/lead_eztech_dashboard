@@ -38,7 +38,7 @@ _FB_CACHE_LOCK = threading.RLock()
 _FB_CACHE: Dict[Tuple[str, str, Optional[str]], Tuple[float, Dict[str, Any]]] = {}
 _FB_PAGES_CACHE: Tuple[float, Any] = (0.0, None)
 _ADS_META_CACHE: Dict[str, Dict[str, str]] = {}
-FB_CACHE_TTL = 1800
+FB_CACHE_TTL = 3600
 
 
 def _resolve_ads_metadata(db: Session, ad_ids: Set[str]) -> Dict[str, Dict[str, str]]:

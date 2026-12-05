@@ -32,7 +32,7 @@ router = APIRouter(prefix="/api/tiktok", tags=["TikTok Analytics"])
 # In-memory TTL Cache (30 phút; xóa tự động sau mỗi lần ETL) để tối ưu băng thông
 _TT_CACHE: Dict[str, Any] = {}
 _TT_CACHE_LOCK = threading.Lock()
-TT_CACHE_TTL = 1800
+TT_CACHE_TTL = 3600
 
 TIKTOK_KNOWN_PAGES = [
     {"id": "tt_7196601676597871618", "name": "Anh Kế toán làm Data (TikTok)"},
