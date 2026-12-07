@@ -634,6 +634,78 @@ def test_copilot_chat_template_search_and_strict_page():
     print("test_copilot_chat_template_search_and_strict_page PASSED")
 
 
+def test_remind_recent_messages_endpoint():
+    from backend.main import get_remind_recent_messages
+
+    db = make_db()
+    admin, sale_a, sale_b, _, _, _ = seed_users_and_deals(db)
+    lead = DimLead(customer_id="cust_rec_1", name="Nguyen Ngoc Dieu", phone_number="0939776478", page_id="fb_999")
+    db.add(lead)
+    db.flush()
+    db.add(
+        FactLeadActivity(
+            lead_id=lead.id,
+            conversation_id="fb_999_rec1",
+            assigned_users="Nguyễn Văn A",
+            status_tag="Remind",
+        )
+    )
+    db.add(
+        RawConversation(
+            pancake_id="fb_999_rec1",
+            page_id="fb_999",
+            payload={
+                "messages": [
+                    {"role": "Khách hàng", "sender_name": "Dieu", "message": f"Tin {i}", "inserted_at": f"2026-12-07T01:0{i}:00"}
+                    for i in range(1, 7)
+                ]
+                + [
+                    {
+                        "role": "Admin",
+                        "sender_name": "Nguyễn Văn A",
+                        "message": "Em gửi lại chị<br/>lịch học ạ",
+                        "inserted_at": "2026-12-07T02:00:00",
+                    }
+                ]
+            },
+        )
+    )
+    db.commit()
+
+    # Sale B không phụ trách -> 403
+    try:
+        get_remind_recent_messages(conversation_id="fb_999_rec1", limit=5, refresh=False, current_user=sale_b, db=db)
+        raise AssertionError("Expected 403 for Sale B")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+
+    # Sale A -> lấy đúng 5 tin cuối từ DB theo thứ tự cũ -> mới
+    res_db = get_remind_recent_messages(conversation_id="fb_999_rec1", limit=5, refresh=False, current_user=sale_a, db=db)
+    assert res_db["source"] == "db"
+    assert len(res_db["messages"]) == 5
+    assert res_db["messages"][0]["message"] == "Tin 3"
+    assert res_db["messages"][-1]["is_customer"] is False
+    assert "lịch học ạ" in res_db["messages"][-1]["message"]
+    assert res_db["messages"][-1]["sent_at"] == "07/12/2026 09:00"
+
+    # refresh=True -> tải live từ Pancake API và chuẩn hóa format `from`
+    with patch("backend.main.get_token_for_page", return_value="tok_live"), patch("backend.main.PancakeClient") as MockClient:
+        MockClient.return_value.fetch_conversation_messages_page.return_value = {
+            "success": True,
+            "messages": [
+                {"message": "Chào em", "inserted_at": "2026-12-07T03:00:00", "from": {"id": "c1", "name": "Dieu"}},
+                {"message": "", "attachments": [{"type": "photo"}], "inserted_at": "2026-12-07T03:05:00", "from": {"id": "fb_999", "admin_name": "Sale A"}},
+            ],
+        }
+        res_live = get_remind_recent_messages(conversation_id="fb_999_rec1", limit=5, refresh=True, current_user=admin, db=db)
+        assert res_live["source"] == "pancake"
+        assert len(res_live["messages"]) == 2
+        assert res_live["messages"][0]["is_customer"] is True
+        assert res_live["messages"][1]["is_customer"] is False
+        assert res_live["messages"][1]["message"] == "[Đã gửi ảnh/file/đính kèm]"
+    print("test_remind_recent_messages_endpoint PASSED")
+
+
 if __name__ == "__main__":
     test_whitelist_and_rbac_preview()
     test_execute_checklist_and_reminder()
@@ -643,4 +715,5 @@ if __name__ == "__main__":
     test_message_templates_crud_and_copilot_send()
     test_weekly_template_learner()
     test_copilot_chat_template_search_and_strict_page()
+    test_remind_recent_messages_endpoint()
     print("ALL AI COPILOT TESTS PASSED!")

@@ -10,6 +10,8 @@ from typing import Optional, Dict, List, Tuple, Any, Union
 import os
 import time
 import re
+import html
+import json
 import threading
 import logging
 from database.db import get_db, SessionLocal
@@ -57,7 +59,10 @@ from etl.utils import (
     VN_TZ,
     build_pancake_url,
     build_post_url,
+    resolve_api_page_id,
 )
+from etl.pancake_client import PancakeClient
+from etl.pipeline import get_token_for_page
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +76,7 @@ from backend.auth import (
 )
 from backend.rbac_config import (
     get_module_scope,
+    get_user_permissions,
     resolve_scoped_employee,
     employee_matches_field,
 )
@@ -1186,6 +1192,142 @@ def get_remind_leads(
         tags=sorted_tags,
         items=paginated
     )
+
+
+def _extract_last_n_messages(
+    raw_messages: Any,
+    api_page_id: Optional[str] = None,
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """Chuẩn hóa và trích xuất tối đa `limit` tin nhắn cuối theo thứ tự cũ -> mới."""
+    msgs = raw_messages
+    if isinstance(msgs, str):
+        try:
+            msgs = json.loads(msgs)
+        except Exception:
+            msgs = []
+    if not isinstance(msgs, list) or not msgs:
+        return []
+
+    parsed_rows: List[Tuple[datetime, int, Dict[str, Any]]] = []
+    for idx, m in enumerate(msgs):
+        if not isinstance(m, dict):
+            continue
+
+        raw_txt = html.unescape(str(m.get("message") or m.get("original_message") or ""))
+        raw_txt = re.sub(r"<br\s*/?>", "\n", raw_txt, flags=re.IGNORECASE)
+        clean_txt = re.sub(r"<[^>]+>", " ", raw_txt)
+        clean_txt = re.sub(r"[ \t]+", " ", clean_txt)
+        clean_txt = re.sub(r"\n{2,}", "\n", clean_txt).strip()
+        if not clean_txt:
+            clean_txt = "[Đã gửi ảnh/file/đính kèm]"
+
+        if m.get("role"):
+            raw_role = str(m.get("role")).strip().lower()
+            is_customer = raw_role in ("khách hàng", "khach hang", "customer", "user")
+            sender_name = str(m.get("sender_name") or ("Khách hàng" if is_customer else "Sale / Page")).strip()
+        else:
+            m_from = m.get("from") if isinstance(m.get("from"), dict) else {}
+            is_admin = bool(
+                m_from
+                and (
+                    "admin" in str(m_from).lower()
+                    or m_from.get("admin_name")
+                    or (api_page_id and str(m_from.get("id")) == str(api_page_id))
+                )
+            )
+            is_customer = not is_admin
+            sender_name = str(
+                m_from.get("admin_name")
+                or m.get("admin_name")
+                or m_from.get("name")
+                or m_from.get("username")
+                or ("Khách hàng" if is_customer else "Sale / Page")
+            ).strip()
+
+        dt_vn = parse_pancake_date(m.get("inserted_at") or m.get("created_at"))
+        parsed_rows.append(
+            (
+                dt_vn or datetime.min,
+                idx,
+                {
+                    "is_customer": is_customer,
+                    "sender_name": sender_name or ("Khách hàng" if is_customer else "Sale / Page"),
+                    "message": clean_txt,
+                    "sent_at": dt_vn.strftime("%d/%m/%Y %H:%M") if dt_vn else "",
+                },
+            )
+        )
+
+    parsed_rows.sort(key=lambda item: (item[0], item[1]))
+    return [row[2] for row in parsed_rows[-limit:]]
+
+
+@app.get("/api/leads/remind/recent-messages")
+def get_remind_recent_messages(
+    conversation_id: str = Query(..., min_length=1),
+    limit: int = Query(5, ge=1, le=20),
+    refresh: bool = False,
+    current_user: AppUser = Depends(require_tab_access("remind")),
+    db: Session = Depends(get_db),
+):
+    """Lấy N tin nhắn cuối của 1 hội thoại Remind (ưu tiên RawConversation trong DB, tùy chọn tải mới từ Pancake)."""
+    conv_id = conversation_id.strip()
+    pair = (
+        db.query(FactLeadActivity, DimLead)
+        .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+        .filter(FactLeadActivity.conversation_id == conv_id)
+        .first()
+    )
+    if not pair:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hội thoại trong hệ thống.")
+
+    act_row, lead_row = pair
+    is_admin = get_user_permissions(current_user)["is_admin"]
+    if get_module_scope(current_user, "remind") == "personal" and not is_admin:
+        emp_name = (current_user.full_name or current_user.username).strip()
+        if not employee_matches_field(act_row.assigned_users, emp_name, {current_user.username}):
+            raise HTTPException(status_code=403, detail="Bạn chỉ được xem tin nhắn của khách hàng mình phụ trách.")
+
+    api_page_id = resolve_api_page_id(lead_row.page_id, conv_id)
+    messages: List[Dict[str, Any]] = []
+    source = "db"
+
+    if not refresh:
+        raw_msgs_row = (
+            db.query(RawConversation.payload["messages"])
+            .filter(RawConversation.pancake_id == conv_id)
+            .first()
+        )
+        if raw_msgs_row:
+            messages = _extract_last_n_messages(raw_msgs_row[0], api_page_id=api_page_id, limit=limit)
+
+    if refresh or not messages:
+        page_tok = get_token_for_page(api_page_id, conv_id)
+        if page_tok:
+            client = PancakeClient(api_token=page_tok)
+            res = client.fetch_conversation_messages_page(api_page_id, conv_id)
+            if res.get("success") and isinstance(res.get("messages"), list):
+                live_items = _extract_last_n_messages(res["messages"], api_page_id=api_page_id, limit=limit)
+                if live_items or refresh:
+                    messages = live_items
+                    source = "pancake"
+            elif refresh and not messages:
+                raise HTTPException(
+                    status_code=502,
+                    detail=res.get("message") or "Không thể tải tin nhắn mới từ Pancake.",
+                )
+        elif refresh and not messages:
+            raise HTTPException(
+                status_code=400,
+                detail="Kênh này chưa cấu hình Pancake Token nên chưa thể tải tin nhắn trực tiếp.",
+            )
+
+    return {
+        "conversation_id": conv_id,
+        "source": source,
+        "messages": messages,
+    }
 
 
 # ==========================================

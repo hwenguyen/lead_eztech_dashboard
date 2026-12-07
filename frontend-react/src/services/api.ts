@@ -457,6 +457,34 @@ export const fetchRemindLeads = async (
   return res.data;
 };
 
+export interface RecentConversationMessage {
+  is_customer: boolean;
+  sender_name: string;
+  message: string;
+  sent_at: string;
+}
+
+export interface RecentMessagesResponse {
+  conversation_id: string;
+  source: 'db' | 'pancake';
+  messages: RecentConversationMessage[];
+}
+
+export const fetchRemindRecentMessages = async (
+  conversationId: string,
+  opts?: { limit?: number; refresh?: boolean; signal?: AbortSignal }
+): Promise<RecentMessagesResponse> => {
+  const res = await apiClient.get<RecentMessagesResponse>('/leads/remind/recent-messages', {
+    params: {
+      conversation_id: conversationId,
+      limit: opts?.limit ?? 5,
+      ...(opts?.refresh ? { refresh: true } : {}),
+    },
+    signal: opts?.signal,
+  });
+  return res.data;
+};
+
 // ===================================// DEAL WIN (Google Sheet / Form Học Viên)
 // ===================================
 export interface DealWinItem {

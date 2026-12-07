@@ -15,12 +15,14 @@ import {
   Lock,
   Send,
   FileText,
+  MessageSquare,
   RotateCcw,
   Loader2,
   X
 } from 'lucide-react';
 import {
   fetchRemindLeads,
+  fetchRemindRecentMessages,
   fetchMessageTemplates,
   executeCopilotAction,
   clearClientApiCache,
@@ -28,7 +30,8 @@ import {
   getStoredAuth,
   type RemindLeadItem,
   type RemindSummary,
-  type MessageTemplateItem
+  type MessageTemplateItem,
+  type RecentConversationMessage
 } from '../services/api';
 import { getTabDataScope } from '../config/permissions';
 import { safeFormatDate, toSafeHttpUrl, copyToClipboard } from '../utils/format';
@@ -73,7 +76,7 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   const [templatesLoading, setTemplatesLoading] = useState(false);
   const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [sendLead, setSendLead] = useState<RemindLeadItem | null>(null);
-  const [templateScope, setTemplateScope] = useState<'remind' | 'all'>('remind');
+  const [templateScope, setTemplateScope] = useState<'remind' | 'all' | 'recent'>('remind');
   const [templateSearch, setTemplateSearch] = useState('');
   const [selectedTplId, setSelectedTplId] = useState('');
   const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Chị');
@@ -82,6 +85,12 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sentLeadIds, setSentLeadIds] = useState<Record<number, boolean>>({});
+  const [recentMsgsByConv, setRecentMsgsByConv] = useState<
+    Record<string, { messages: RecentConversationMessage[]; source: 'db' | 'pancake' }>
+  >({});
+  const [recentMsgsLoading, setRecentMsgsLoading] = useState(false);
+  const [recentMsgsError, setRecentMsgsError] = useState<string | null>(null);
+  const recentAbortRef = useRef<AbortController | null>(null);
 
   const copyTimerRef = useRef<number | null>(null);
   const skipCacheNextRef = useRef(false);
@@ -97,6 +106,7 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      recentAbortRef.current?.abort();
     };
   }, []);
 
@@ -201,7 +211,50 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
     [templates, selectedTplId]
   );
 
+  const loadRecentMessages = useCallback(
+    async (convId?: string, refresh = false) => {
+      const cleanId = (convId || '').trim();
+      if (!cleanId) {
+        setRecentMsgsError('Hội thoại này chưa có mã conversation_id.');
+        return;
+      }
+      if (!refresh && recentMsgsByConv[cleanId]) {
+        setRecentMsgsError(null);
+        return;
+      }
+      recentAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      recentAbortRef.current = ctrl;
+      setRecentMsgsLoading(true);
+      setRecentMsgsError(null);
+      try {
+        const res = await fetchRemindRecentMessages(cleanId, { limit: 5, refresh, signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
+        setRecentMsgsByConv(prev => ({
+          ...prev,
+          [cleanId]: { messages: res.messages || [], source: res.source || 'db' },
+        }));
+      } catch (err: any) {
+        if (isAbortError(err) || ctrl.signal.aborted) return;
+        setRecentMsgsError(err?.response?.data?.detail || 'Không thể tải 5 tin nhắn cuối.');
+      } finally {
+        if (!ctrl.signal.aborted) {
+          setRecentMsgsLoading(false);
+        }
+      }
+    },
+    [recentMsgsByConv]
+  );
+
+  const handleSwitchModalTab = (nextTab: 'remind' | 'all' | 'recent') => {
+    setTemplateScope(nextTab);
+    if (nextTab === 'recent' && sendLead) {
+      loadRecentMessages(sendLead.conversation_id, false);
+    }
+  };
+
   const handleOpenSendModal = (lead: RemindLeadItem) => {
+    recentAbortRef.current?.abort();
     const rawName = (lead.name || '').trim();
     const isPlaceholder = !rawName || rawName === 'Khách hàng chưa đặt tên' || rawName === '(Khách hàng)';
     setSendLead(lead);
@@ -212,11 +265,14 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
     setCustomerNameInput(isPlaceholder ? '' : rawName);
     setDraftMessage('');
     setSendError(null);
+    setRecentMsgsError(null);
+    setRecentMsgsLoading(false);
     loadTemplatesIfNeeded();
   };
 
   const handleCloseSendModal = () => {
     if (sending) return;
+    recentAbortRef.current?.abort();
     setSendLead(null);
     setSendError(null);
   };
@@ -257,8 +313,30 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
         },
       });
       clearClientApiCache('/leads/remind');
-      const vnNowStr = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 19);
+      const vnNowDate = new Date(Date.now() + 7 * 3600 * 1000);
+      const vnNowStr = vnNowDate.toISOString().slice(0, 19);
+      const sentTimeLabel = `${vnNowStr.slice(8, 10)}/${vnNowStr.slice(5, 7)}/${vnNowStr.slice(0, 4)} ${vnNowStr.slice(11, 16)}`;
       const targetLeadId = sendLead.lead_id;
+      const targetConvId = (sendLead.conversation_id || '').trim();
+      if (targetConvId) {
+        setRecentMsgsByConv(prev => {
+          const existing = prev[targetConvId];
+          if (!existing) return prev;
+          const appended: RecentConversationMessage = {
+            is_customer: false,
+            sender_name: 'Bạn (vừa gửi)',
+            message: draftMessage.trim(),
+            sent_at: sentTimeLabel,
+          };
+          return {
+            ...prev,
+            [targetConvId]: {
+              ...existing,
+              messages: [...existing.messages, appended].slice(-5),
+            },
+          };
+        });
+      }
       setItems(prev =>
         prev.map(row =>
           row.lead_id === targetLeadId
@@ -855,16 +933,18 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                 </button>
               </div>
 
-              {/* Bước 1: Danh sách mẫu từ Kho tin nhắn Remind */}
+              {/* Bước 1: Danh sách mẫu từ Kho tin nhắn Remind hoặc 5 tin nhắn cuối */}
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-navy">
-                    1. Chọn mẫu từ Kho tin nhắn Remind
+                    {templateScope === 'recent'
+                      ? '1. Lịch sử 5 tin nhắn cuối'
+                      : '1. Chọn mẫu từ Kho tin nhắn Remind'}
                   </span>
-                  <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200/70">
+                  <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200/70">
                     <button
                       type="button"
-                      onClick={() => setTemplateScope('remind')}
+                      onClick={() => handleSwitchModalTab('remind')}
                       className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
                         templateScope === 'remind'
                           ? 'gradient-brand text-white shadow-xs'
@@ -875,7 +955,7 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTemplateScope('all')}
+                      onClick={() => handleSwitchModalTab('all')}
                       className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
                         templateScope === 'all'
                           ? 'gradient-brand text-white shadow-xs'
@@ -884,102 +964,221 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                     >
                       Tất cả mẫu ({templates.length})
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchModalTab('recent')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                        templateScope === 'recent'
+                          ? 'gradient-brand text-white shadow-xs'
+                          : 'text-slate-600 hover:text-navy'
+                      }`}
+                    >
+                      <MessageSquare className="w-3 h-3" />
+                      <span>5 tin nhắn cuối</span>
+                    </button>
                   </div>
                 </div>
 
-                {(templateScope === 'remind' ? remindTemplates.length : templates.length) > 4 && (
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={templateSearch}
-                      onChange={e => setTemplateSearch(e.target.value)}
-                      placeholder="Tìm nhanh mẫu tin nhắn..."
-                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
-                    />
-                  </div>
-                )}
-
-                {templatesLoading ? (
-                  <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
-                    <Loader2 className="w-4 h-4 animate-spin text-eztech" />
-                    <span>Đang tải danh sách mẫu Remind...</span>
-                  </div>
-                ) : templatesError ? (
-                  <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                    <span>{templatesError}</span>
-                    <button
-                      type="button"
-                      onClick={() => loadTemplatesIfNeeded(true)}
-                      className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 cursor-pointer shrink-0"
-                    >
-                      Thử lại
-                    </button>
-                  </div>
-                ) : visibleTemplates.length === 0 ? (
-                  <div className="py-5 px-3 text-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-500 space-y-2">
-                    <p>
-                      {templateSearch.trim()
-                        ? 'Không tìm thấy mẫu nào khớp từ khóa.'
-                        : 'Chưa có mẫu nào trong danh mục Remind Lead.'}
-                    </p>
-                    {templateScope === 'remind' && templates.length > 0 && !templateSearch.trim() && (
-                      <button
-                        type="button"
-                        onClick={() => setTemplateScope('all')}
-                        className="px-3 py-1 rounded-lg bg-eztech-light text-eztech font-semibold hover:bg-eztech-border/50 cursor-pointer"
-                      >
-                        Xem tất cả mẫu ({templates.length})
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div
-                    role="radiogroup"
-                    aria-label="Danh sách mẫu tin nhắn Remind"
-                    className="max-h-44 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar"
-                  >
-                    {visibleTemplates.map(tpl => {
-                      const isSelected = tpl.id === selectedTplId;
-                      return (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={isSelected}
-                          onClick={() => handleSelectTemplate(tpl)}
-                          className={`w-full text-left px-3 py-2 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-2 ${
-                            isSelected
-                              ? 'border-eztech bg-eztech-light/60 ring-2 ring-eztech/15'
-                              : 'border-slate-200/80 bg-slate-50/70 hover:bg-white hover:border-eztech/40'
-                          }`}
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs font-semibold text-navy">{tpl.title}</span>
-                              {templateScope === 'all' && (
-                                <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-500">
-                                  {tpl.category}
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              {tpl.content.replace(/\s+/g, ' ').trim()}
-                            </p>
-                          </div>
-                          <span
-                            className={`mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
-                              isSelected
-                                ? 'bg-eztech border-eztech text-white'
-                                : 'border-slate-300 bg-white'
-                            }`}
+                {templateScope === 'recent' ? (() => {
+                  const convKey = (sendLead.conversation_id || '').trim();
+                  const recentEntry = convKey ? recentMsgsByConv[convKey] : undefined;
+                  const recentList = recentEntry?.messages || [];
+                  return (
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span>
+                          {recentEntry
+                            ? recentEntry.source === 'pancake'
+                              ? 'Nguồn: Trực tiếp từ Pancake (tối đa 5 tin gần nhất)'
+                              : 'Nguồn: Dữ liệu hệ thống đã đồng bộ (tối đa 5 tin gần nhất)'
+                            : 'Tin nhắn sắp xếp từ cũ đến mới'}
+                        </span>
+                        {convKey && (
+                          <button
+                            type="button"
+                            disabled={recentMsgsLoading}
+                            onClick={() => loadRecentMessages(convKey, true)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-eztech font-semibold hover:bg-eztech-light disabled:opacity-50 cursor-pointer shrink-0"
+                            title="Tải tin nhắn mới nhất trực tiếp từ Pancake"
                           >
-                            {isSelected && <Check className="w-2.5 h-2.5" />}
-                          </span>
+                            <RefreshCw className={`w-3 h-3 ${recentMsgsLoading ? 'animate-spin' : ''}`} />
+                            <span>Tải từ Pancake</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {recentMsgsLoading && !recentEntry ? (
+                        <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
+                          <Loader2 className="w-4 h-4 animate-spin text-eztech" />
+                          <span>Đang tải 5 tin nhắn cuối...</span>
+                        </div>
+                      ) : recentMsgsError && !recentEntry ? (
+                        <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                          <span>{recentMsgsError}</span>
+                          {convKey && (
+                            <button
+                              type="button"
+                              onClick={() => loadRecentMessages(convKey, false)}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 cursor-pointer shrink-0"
+                            >
+                              Thử lại
+                            </button>
+                          )}
+                        </div>
+                      ) : recentList.length === 0 ? (
+                        <div className="py-6 px-3 text-center text-xs text-slate-500 space-y-2">
+                          <p>Chưa có lịch sử tin nhắn nào trong hệ thống cho hội thoại này.</p>
+                          {convKey && (
+                            <button
+                              type="button"
+                              disabled={recentMsgsLoading}
+                              onClick={() => loadRecentMessages(convKey, true)}
+                              className="px-3 py-1 rounded-lg bg-eztech-light text-eztech font-semibold hover:bg-eztech-border/50 disabled:opacity-50 cursor-pointer"
+                            >
+                              Tải thử từ Pancake
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          {recentMsgsError && (
+                            <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
+                              {recentMsgsError}
+                            </div>
+                          )}
+                          <div className="max-h-48 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+                            {recentList.map((msg, idx) => (
+                              <div
+                                key={`${convKey}-${idx}`}
+                                className={`flex flex-col ${msg.is_customer ? 'items-start' : 'items-end'}`}
+                              >
+                                <div
+                                  className={`max-w-[88%] rounded-xl px-3 py-2 border text-xs leading-relaxed ${
+                                    msg.is_customer
+                                      ? 'bg-white border-slate-200 text-navy'
+                                      : 'bg-eztech-light/70 border-eztech-border/80 text-navy'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-3 mb-1 text-[10.5px]">
+                                    <span
+                                      className={`font-semibold ${
+                                        msg.is_customer ? 'text-slate-600' : 'text-eztech'
+                                      }`}
+                                    >
+                                      {msg.is_customer ? `Khách (${msg.sender_name})` : msg.sender_name}
+                                    </span>
+                                    {msg.sent_at && (
+                                      <span className="text-slate-400 font-mono tabular-nums shrink-0">
+                                        {msg.sent_at}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="whitespace-pre-wrap break-words">{msg.message}</p>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })() : (
+                  <>
+                    {(templateScope === 'remind' ? remindTemplates.length : templates.length) > 4 && (
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={templateSearch}
+                          onChange={e => setTemplateSearch(e.target.value)}
+                          placeholder="Tìm nhanh mẫu tin nhắn..."
+                          className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
+                        />
+                      </div>
+                    )}
+
+                    {templatesLoading ? (
+                      <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                        <Loader2 className="w-4 h-4 animate-spin text-eztech" />
+                        <span>Đang tải danh sách mẫu Remind...</span>
+                      </div>
+                    ) : templatesError ? (
+                      <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                        <span>{templatesError}</span>
+                        <button
+                          type="button"
+                          onClick={() => loadTemplatesIfNeeded(true)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 cursor-pointer shrink-0"
+                        >
+                          Thử lại
                         </button>
-                      );
-                    })}
-                  </div>
+                      </div>
+                    ) : visibleTemplates.length === 0 ? (
+                      <div className="py-5 px-3 text-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-500 space-y-2">
+                        <p>
+                          {templateSearch.trim()
+                            ? 'Không tìm thấy mẫu nào khớp từ khóa.'
+                            : 'Chưa có mẫu nào trong danh mục Remind Lead.'}
+                        </p>
+                        {templateScope === 'remind' && templates.length > 0 && !templateSearch.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchModalTab('all')}
+                            className="px-3 py-1 rounded-lg bg-eztech-light text-eztech font-semibold hover:bg-eztech-border/50 cursor-pointer"
+                          >
+                            Xem tất cả mẫu ({templates.length})
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div
+                        role="radiogroup"
+                        aria-label="Danh sách mẫu tin nhắn Remind"
+                        className="max-h-44 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar"
+                      >
+                        {visibleTemplates.map(tpl => {
+                          const isSelected = tpl.id === selectedTplId;
+                          return (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              onClick={() => handleSelectTemplate(tpl)}
+                              className={`w-full text-left px-3 py-2 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                                isSelected
+                                  ? 'border-eztech bg-eztech-light/60 ring-2 ring-eztech/15'
+                                  : 'border-slate-200/80 bg-slate-50/70 hover:bg-white hover:border-eztech/40'
+                              }`}
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-semibold text-navy">{tpl.title}</span>
+                                  {templateScope === 'all' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-500">
+                                      {tpl.category}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {tpl.content.replace(/\s+/g, ' ').trim()}
+                                </p>
+                              </div>
+                              <span
+                                className={`mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                  isSelected
+                                    ? 'bg-eztech border-eztech text-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              >
+                                {isSelected && <Check className="w-2.5 h-2.5" />}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
