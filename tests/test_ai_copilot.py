@@ -25,16 +25,19 @@ from database.models import (
 from backend.ai_copilot import (
     CopilotChatRequest,
     CopilotExecuteRequest,
+    _POST_SEND_HOOKS,
     _build_copilot_context,
     _validate_and_enrich_action,
     copilot_chat,
     copilot_execute,
     lookup_copilot_conversations,
+    register_post_message_hook,
 )
 from backend.message_templates import (
     MessageTemplateUpsertPayload,
     delete_message_template,
     get_message_templates,
+    list_message_templates,
     upsert_message_template,
 )
 from etl.weekly_template_learner import run_weekly_template_learn
@@ -427,6 +430,49 @@ def test_message_templates_crud_and_copilot_send():
             MockClient.return_value.send_message.assert_called_once()
             db.refresh(act)
             assert act.is_contacted is True
+
+            # Gửi bằng conversation_id cho lead chưa có SĐT + kích hoạt hook xóa cache Remind
+            lead_no_phone = DimLead(customer_id="cust_no_phone", name="Hồng Nhung", phone_number=None, page_id="fb_999")
+            db.add(lead_no_phone)
+            db.flush()
+            act_no_phone = FactLeadActivity(
+                lead_id=lead_no_phone.id,
+                conversation_id="fb_999_no_phone",
+                assigned_users="Nguyễn Văn A",
+                is_contacted=False,
+            )
+            db.add(act_no_phone)
+            db.commit()
+
+            hook_calls = []
+            def _test_hook():
+                hook_calls.append(1)
+
+            register_post_message_hook(_test_hook)
+            try:
+                res_conv = copilot_execute(
+                    CopilotExecuteRequest(
+                        action_type="send_pancake_message",
+                        payload={
+                            "conversation_id": "fb_999_no_phone",
+                            "page_id": "fb_999",
+                            "message": "Nhắn từ bảng Remind",
+                        },
+                    ),
+                    current_user=sale_a,
+                    db=db,
+                )
+                assert res_conv["ok"] is True
+                assert len(hook_calls) == 1
+                db.refresh(act_no_phone)
+                assert act_no_phone.is_contacted is True
+            finally:
+                if _test_hook in _POST_SEND_HOOKS:
+                    _POST_SEND_HOOKS.remove(_test_hook)
+
+    # 3. User có quyền xem trang Remind được phép GET /api/templates
+    tpl_res = list_message_templates(current_user=sale_a, db=db)
+    assert any("remind" in (t.get("category") or "").lower() for t in tpl_res["templates"])
     print("test_message_templates_crud_and_copilot_send PASSED")
 
 

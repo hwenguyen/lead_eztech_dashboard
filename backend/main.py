@@ -81,7 +81,7 @@ from backend.tiktok_metrics import router as tiktok_router, clear_tiktok_cache
 from backend.work_report import router as work_report_router, clear_work_report_cache
 from backend.add_friend import router as add_friend_router, clear_add_friend_cache
 from backend.ai_rag import router as ai_rag_router, clear_ai_knowledge_cache
-from backend.ai_copilot import router as ai_copilot_router
+from backend.ai_copilot import router as ai_copilot_router, register_post_message_hook
 from backend.message_templates import router as message_templates_router
 from backend.data_export import router as data_export_router, clear_data_export_cache
 from backend.btvn_router import router as btvn_router
@@ -729,6 +729,14 @@ _TAG_TL_TTL = 3600.0  # 60 phút cache tag_timeline theo từng hội thoại
 _DEAL_CACHE: Dict[str, Tuple[float, Any]] = {}
 _DEAL_CACHE_LOCK = threading.Lock()
 _DEAL_CACHE_TTL = 3600.0  # 60 phút cache cho Deal Win (xóa tức thì khi có webhook / sync)
+
+
+def clear_remind_cache() -> None:
+    with _REMIND_LOCK:
+        _REMIND_CACHE.clear()
+
+
+register_post_message_hook(clear_remind_cache)
 
 def _fetch_tag_timelines(db: Session, conv_ids: List[str]) -> Dict[str, List[dict]]:
     """Chỉ tải cột JSON tag_timeline cho đúng 15-20 hội thoại hiển thị trên trang hiện tại (tiết kiệm 99.9% Egress)."""

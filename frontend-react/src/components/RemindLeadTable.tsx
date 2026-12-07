@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Clock,
   Search,
@@ -13,19 +13,29 @@ import {
   RefreshCw,
   ExternalLink,
   Lock,
+  Send,
+  FileText,
+  RotateCcw,
+  Loader2,
   X
 } from 'lucide-react';
 import {
   fetchRemindLeads,
+  fetchMessageTemplates,
+  executeCopilotAction,
   clearClientApiCache,
   isAbortError,
   getStoredAuth,
   type RemindLeadItem,
-  type RemindSummary
+  type RemindSummary,
+  type MessageTemplateItem
 } from '../services/api';
 import { getTabDataScope } from '../config/permissions';
 import { safeFormatDate, toSafeHttpUrl, copyToClipboard } from '../utils/format';
 import { ErrorBanner } from './ErrorBanner';
+import { AccessibleModal } from './AccessibleModal';
+import { PRONOUN_OPTIONS, applyPronounAndVars, type CustomerPronoun } from './MessageTemplatesDashboard';
+import { showAppToast } from '../utils/toast';
 
 interface RemindLeadTableProps {
   pagesList: string[];
@@ -57,6 +67,21 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+
+  // State modal gửi tin nhắn từ Kho tin nhắn Remind
+  const [templates, setTemplates] = useState<MessageTemplateItem[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
+  const [sendLead, setSendLead] = useState<RemindLeadItem | null>(null);
+  const [templateScope, setTemplateScope] = useState<'remind' | 'all'>('remind');
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [selectedTplId, setSelectedTplId] = useState('');
+  const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Chị');
+  const [customerNameInput, setCustomerNameInput] = useState('');
+  const [draftMessage, setDraftMessage] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [sentLeadIds, setSentLeadIds] = useState<Record<number, boolean>>({});
 
   const copyTimerRef = useRef<number | null>(null);
   const skipCacheNextRef = useRef(false);
@@ -138,6 +163,124 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
     setCopiedPhone(text);
     if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
     copyTimerRef.current = window.setTimeout(() => setCopiedPhone(null), 2000);
+  };
+
+  const loadTemplatesIfNeeded = useCallback(async (force = false) => {
+    if (!force && templates.length > 0) return;
+    setTemplatesLoading(true);
+    setTemplatesError(null);
+    try {
+      const res = await fetchMessageTemplates();
+      setTemplates(res.templates || []);
+    } catch (err: any) {
+      setTemplatesError(err?.response?.data?.detail || 'Không thể tải Kho tin nhắn Remind.');
+    } finally {
+      setTemplatesLoading(false);
+    }
+  }, [templates.length]);
+
+  const remindTemplates = useMemo(
+    () => templates.filter(t => (t.category || '').toLowerCase().includes('remind')),
+    [templates]
+  );
+
+  const visibleTemplates = useMemo(() => {
+    const base = templateScope === 'remind' ? remindTemplates : templates;
+    const q = templateSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      t =>
+        t.title.toLowerCase().includes(q) ||
+        t.content.toLowerCase().includes(q) ||
+        (t.category || '').toLowerCase().includes(q)
+    );
+  }, [templateScope, remindTemplates, templates, templateSearch]);
+
+  const selectedTemplate = useMemo(
+    () => templates.find(t => t.id === selectedTplId) || null,
+    [templates, selectedTplId]
+  );
+
+  const handleOpenSendModal = (lead: RemindLeadItem) => {
+    const rawName = (lead.name || '').trim();
+    const isPlaceholder = !rawName || rawName === 'Khách hàng chưa đặt tên' || rawName === '(Khách hàng)';
+    setSendLead(lead);
+    setTemplateScope('remind');
+    setTemplateSearch('');
+    setSelectedTplId('');
+    setSendPronoun('Chị');
+    setCustomerNameInput(isPlaceholder ? '' : rawName);
+    setDraftMessage('');
+    setSendError(null);
+    loadTemplatesIfNeeded();
+  };
+
+  const handleCloseSendModal = () => {
+    if (sending) return;
+    setSendLead(null);
+    setSendError(null);
+  };
+
+  const handleSelectTemplate = (tpl: MessageTemplateItem) => {
+    setSelectedTplId(tpl.id);
+    setDraftMessage(applyPronounAndVars(tpl.content, sendPronoun, customerNameInput));
+    setSendError(null);
+  };
+
+  const handleChangeSendPronoun = (nextPronoun: CustomerPronoun) => {
+    setSendPronoun(nextPronoun);
+    if (selectedTemplate) {
+      setDraftMessage(applyPronounAndVars(selectedTemplate.content, nextPronoun, customerNameInput));
+    }
+  };
+
+  const handleChangeCustomerName = (nextName: string) => {
+    setCustomerNameInput(nextName);
+    if (selectedTemplate) {
+      setDraftMessage(applyPronounAndVars(selectedTemplate.content, sendPronoun, nextName));
+    }
+  };
+
+  const handleSendSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sendLead || !draftMessage.trim() || sending) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      const res = await executeCopilotAction({
+        action_type: 'send_pancake_message',
+        payload: {
+          conversation_id: sendLead.conversation_id,
+          page_id: sendLead.page_id,
+          sdt: sendLead.phone_number || undefined,
+          message: draftMessage.trim(),
+        },
+      });
+      clearClientApiCache('/leads/remind');
+      const vnNowStr = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 19);
+      const targetLeadId = sendLead.lead_id;
+      setItems(prev =>
+        prev.map(row =>
+          row.lead_id === targetLeadId
+            ? {
+                ...row,
+                contacted_at: vnNowStr,
+                days_since_last_contact: 0,
+                days_int: 0,
+              }
+            : row
+        )
+      );
+      setSentLeadIds(prev => ({ ...prev, [targetLeadId]: true }));
+      showAppToast(res.message || 'Đã gửi tin nhắn qua Pancake!', 'success');
+      setSendLead(null);
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || 'Không thể gửi tin nhắn qua Pancake.';
+      setSendError(msg);
+      showAppToast(msg, 'error');
+    } finally {
+      setSending(false);
+    }
   };
 
   const getDaysBadge = (daysFloat: number, daysInt: number) => {
@@ -495,6 +638,22 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                               <span>Pancake</span>
                             </a>
                           )}
+
+                          {(item.conversation_id || item.phone_number) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSendModal(item)}
+                              className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+                                sentLeadIds[item.lead_id]
+                                  ? 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                                  : 'text-eztech bg-eztech-light/80 hover:bg-eztech hover:text-white border-eztech-border'
+                              }`}
+                              title="Chọn mẫu từ Kho tin nhắn Remind và gửi qua Pancake"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>{sentLeadIds[item.lead_id] ? 'Đã gửi • Gửi lại' : 'Gửi tin nhắn'}</span>
+                            </button>
+                          )}
                         </div>
                       </td>
 
@@ -641,6 +800,305 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
           </div>
         </div>
       </div>
+
+      {/* Modal chọn mẫu từ Kho tin nhắn Remind & gửi trực tiếp qua Pancake */}
+      <AccessibleModal
+        isOpen={Boolean(sendLead)}
+        onClose={handleCloseSendModal}
+        closeOnBackdrop={!sending}
+        labelledBy="remind-send-modal-heading"
+        contentClassName="bg-white rounded-2xl border border-slate-200 shadow-card-hover w-full max-w-2xl p-5 space-y-4 max-h-[92vh] overflow-y-auto custom-scrollbar"
+      >
+        {sendLead && (() => {
+          const leadPancakeUrl = toSafeHttpUrl(sendLead.pancake_url);
+          return (
+            <>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-eztech-light text-eztech text-[10.5px] font-semibold">
+                      <FileText className="w-3 h-3" />
+                      Kho tin nhắn Remind
+                    </span>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10.5px] font-medium">
+                      {sendLead.page_id}
+                    </span>
+                  </div>
+                  <h4 id="remind-send-modal-heading" className="text-sm font-bold text-navy truncate">
+                    Gửi tin nhắn: {sendLead.name || 'Khách hàng chưa đặt tên'}
+                  </h4>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono">
+                      {sendLead.phone_number ? `SĐT: ${sendLead.phone_number}` : 'Chưa có SĐT (gửi theo hội thoại Pancake)'}
+                    </span>
+                    {leadPancakeUrl && (
+                      <a
+                        href={leadPancakeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-eztech hover:underline"
+                      >
+                        <span>Mở Pancake</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseSendModal}
+                  disabled={sending}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-navy hover:bg-slate-100 disabled:opacity-40 cursor-pointer shrink-0"
+                  aria-label="Đóng"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Bước 1: Danh sách mẫu từ Kho tin nhắn Remind */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-navy">
+                    1. Chọn mẫu từ Kho tin nhắn Remind
+                  </span>
+                  <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200/70">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateScope('remind')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                        templateScope === 'remind'
+                          ? 'gradient-brand text-white shadow-xs'
+                          : 'text-slate-600 hover:text-navy'
+                      }`}
+                    >
+                      Kho Remind ({remindTemplates.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTemplateScope('all')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                        templateScope === 'all'
+                          ? 'gradient-brand text-white shadow-xs'
+                          : 'text-slate-600 hover:text-navy'
+                      }`}
+                    >
+                      Tất cả mẫu ({templates.length})
+                    </button>
+                  </div>
+                </div>
+
+                {(templateScope === 'remind' ? remindTemplates.length : templates.length) > 4 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={templateSearch}
+                      onChange={e => setTemplateSearch(e.target.value)}
+                      placeholder="Tìm nhanh mẫu tin nhắn..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
+                    />
+                  </div>
+                )}
+
+                {templatesLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                    <Loader2 className="w-4 h-4 animate-spin text-eztech" />
+                    <span>Đang tải danh sách mẫu Remind...</span>
+                  </div>
+                ) : templatesError ? (
+                  <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                    <span>{templatesError}</span>
+                    <button
+                      type="button"
+                      onClick={() => loadTemplatesIfNeeded(true)}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 cursor-pointer shrink-0"
+                    >
+                      Thử lại
+                    </button>
+                  </div>
+                ) : visibleTemplates.length === 0 ? (
+                  <div className="py-5 px-3 text-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-500 space-y-2">
+                    <p>
+                      {templateSearch.trim()
+                        ? 'Không tìm thấy mẫu nào khớp từ khóa.'
+                        : 'Chưa có mẫu nào trong danh mục Remind Lead.'}
+                    </p>
+                    {templateScope === 'remind' && templates.length > 0 && !templateSearch.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setTemplateScope('all')}
+                        className="px-3 py-1 rounded-lg bg-eztech-light text-eztech font-semibold hover:bg-eztech-border/50 cursor-pointer"
+                      >
+                        Xem tất cả mẫu ({templates.length})
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    role="radiogroup"
+                    aria-label="Danh sách mẫu tin nhắn Remind"
+                    className="max-h-44 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar"
+                  >
+                    {visibleTemplates.map(tpl => {
+                      const isSelected = tpl.id === selectedTplId;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => handleSelectTemplate(tpl)}
+                          className={`w-full text-left px-3 py-2 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                            isSelected
+                              ? 'border-eztech bg-eztech-light/60 ring-2 ring-eztech/15'
+                              : 'border-slate-200/80 bg-slate-50/70 hover:bg-white hover:border-eztech/40'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-semibold text-navy">{tpl.title}</span>
+                              {templateScope === 'all' && (
+                                <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-500">
+                                  {tpl.category}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {tpl.content.replace(/\s+/g, ' ').trim()}
+                            </p>
+                          </div>
+                          <span
+                            className={`mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                              isSelected
+                                ? 'bg-eztech border-eztech text-white'
+                                : 'border-slate-300 bg-white'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-2.5 h-2.5" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Bước 2: Ngôi xưng & Tên khách (tương tự Kho mẫu hiện tại) */}
+              <form onSubmit={handleSendSubmit} className="space-y-3">
+                <div className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="space-y-1">
+                    <span className="block text-[11px] font-semibold text-slate-600">
+                      Ngôi xưng khách:
+                    </span>
+                    <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-white border border-slate-200">
+                      {PRONOUN_OPTIONS.map(p => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => handleChangeSendPronoun(p)}
+                          className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                            sendPronoun === p
+                              ? 'gradient-brand text-white shadow-xs'
+                              : 'text-slate-600 hover:text-navy hover:bg-slate-100'
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex-1 min-w-[180px] space-y-1">
+                    <label
+                      htmlFor="remind-send-customer-name"
+                      className="block text-[11px] font-semibold text-slate-600"
+                    >
+                      Tên khách hàng (điền vào {'{name}'}):
+                    </label>
+                    <input
+                      id="remind-send-customer-name"
+                      type="text"
+                      value={customerNameInput}
+                      onChange={e => handleChangeCustomerName(e.target.value)}
+                      placeholder="VD: Minh, Lan... (để trống nếu không cần tên)"
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
+                    />
+                  </div>
+                </div>
+
+                {/* Bước 3: Nội dung tin nhắn */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label htmlFor="remind-send-textarea" className="text-xs font-semibold text-navy">
+                      2. Nội dung tin nhắn (có thể chỉnh sửa trước khi gửi) *
+                    </label>
+                    <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                      {draftMessage.length} ký tự
+                    </span>
+                  </div>
+                  <textarea
+                    id="remind-send-textarea"
+                    rows={6}
+                    required
+                    value={draftMessage}
+                    onChange={e => setDraftMessage(e.target.value)}
+                    placeholder="Chọn 1 mẫu tin nhắn Remind ở trên hoặc tự nhập nội dung cần gửi..."
+                    className="w-full px-3.5 py-2.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
+                  />
+                </div>
+
+                {sendError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                    {sendError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div>
+                    {selectedTemplate && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftMessage(
+                            applyPronounAndVars(selectedTemplate.content, sendPronoun, customerNameInput)
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl text-xs font-medium text-slate-500 hover:text-navy hover:bg-slate-100 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Đặt lại theo mẫu</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCloseSendModal}
+                      disabled={sending}
+                      className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={sending || !draftMessage.trim()}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold gradient-brand text-white shadow-sm hover:opacity-95 disabled:opacity-45 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {sending ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>{sending ? 'Đang gửi qua Pancake...' : 'Gửi tin nhắn ngay'}</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </>
+          );
+        })()}
+      </AccessibleModal>
     </div>
   );
 }

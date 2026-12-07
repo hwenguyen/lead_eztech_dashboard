@@ -67,6 +67,14 @@ logger = logging.getLogger("AiCopilot")
 
 router = APIRouter(prefix="/api/ai/copilot", tags=["AI Copilot"])
 
+_POST_SEND_HOOKS: List[Any] = []
+
+
+def register_post_message_hook(hook: Any) -> None:
+    """Đăng ký callback xóa cache (vd _REMIND_CACHE) sau khi gửi tin Pancake thành công."""
+    if hook not in _POST_SEND_HOOKS:
+        _POST_SEND_HOOKS.append(hook)
+
 # Chỉ cho phép AI cập nhật các trường hồ sơ/lớp/chăm sóc — chặn cứng trường tiền & xóa deal
 ALLOWED_STUDENT_FIELDS: Dict[str, str] = {
     "ho_ten": "Họ tên",
@@ -1419,6 +1427,11 @@ def copilot_execute(
         act_row.is_contacted = True
         act_row.contacted_at = now_vn
         db.commit()
+        for hook in _POST_SEND_HOOKS:
+            try:
+                hook()
+            except Exception:
+                pass
         return {
             "ok": True,
             "message": f"Đã gửi tin nhắn qua {page_name} tới {lead_row.name or lead_row.phone_number or act_row.conversation_id}.",

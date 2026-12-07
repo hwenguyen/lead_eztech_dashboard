@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend.auth import require_admin, require_tab_access
-from backend.rbac_config import get_user_permissions
+from backend.auth import get_current_user, require_admin, require_tab_access
+from backend.rbac_config import get_user_permissions, has_tab_access
 from database.db import get_db
 from database.models import AppConfig, AppUser, get_vn_now
 
@@ -309,9 +309,14 @@ def get_message_templates(db: Session) -> List[Dict[str, Any]]:
 
 @router.get("")
 def list_message_templates(
-    current_user: AppUser = Depends(require_tab_access("message_templates")),
+    current_user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if not (has_tab_access(current_user, "message_templates") or has_tab_access(current_user, "remind")):
+        raise HTTPException(
+            status_code=403,
+            detail="Bạn không có quyền xem Kho tin nhắn mẫu.",
+        )
     templates = _read_templates_raw(db)
     return {
         "templates": templates,
