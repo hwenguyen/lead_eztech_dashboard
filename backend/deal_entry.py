@@ -837,6 +837,16 @@ def get_cached_deals(db: Session, force_refresh: bool = False) -> List[Dict[str,
     sau đó trả về danh sách deals từ RAM Cache (tốn 0 bytes Neon Egress cho các lần đọc tiếp theo).
     """
     global _DEALS_CACHE, _DEALS_CACHE_TS
+    now_ts = time.time()
+    if (
+        not force_refresh
+        and _DEALS_CACHE is not None
+        and (now_ts - _DEALS_CACHE_TS) < DEALS_CACHE_TTL
+        and _LAST_SYNCED_DEAL_WIN_ID >= 0
+        and (now_ts - _LAST_SYNC_CHECK_TS) < SYNC_CHECK_INTERVAL
+    ):
+        return _DEALS_CACHE
+
     sync_from_deal_wins(db, force=force_refresh)
 
     now_ts = time.time()

@@ -1078,7 +1078,7 @@ def get_remind_leads(
             if (r.name and s_clean in r.name.lower()) or (r.phone_number and s_clean in r.phone_number.lower())
         ]
 
-    items = []
+    matched_tuples = []
     summary_total = len(filtered_rows)
     cnt_under_1 = 0
     cnt_1_to_3 = 0
@@ -1112,12 +1112,22 @@ def get_remind_leads(
             elif days_bucket == "over_7" and days_int <= 7:
                 continue
 
-        # Xác định thẻ chính hiển thị
+        matched_tuples.append((days_float, days_int, r))
+
+    # Sort trên tuple nhẹ trước, rồi chỉ dựng RemindLeadItem cho đúng 20 dòng của trang hiện tại
+    reverse_sort = (sort_order == "desc")
+    matched_tuples.sort(key=lambda x: x[0], reverse=reverse_sort)
+
+    total_filtered = len(matched_tuples)
+    total_pages = (total_filtered + size - 1) // size if total_filtered > 0 else 1
+    page_tuples = matched_tuples[(page - 1) * size : page * size]
+
+    paginated = []
+    for days_float, days_int, r in page_tuples:
         lead_tags = [t.strip() for t in (r.status_tag or '').split(',') if t.strip()]
         display_tag = "Remind" if any("remind" in t.lower() for t in lead_tags) else (lead_tags[0] if lead_tags else "Không có tag")
-
         canonical_pg = resolve_canonical_page_name(r.page_id, fallback=r.page_id)
-        items.append(
+        paginated.append(
             RemindLeadItem(
                 lead_id=r.lead_id,
                 customer_id=r.customer_id,
@@ -1139,14 +1149,6 @@ def get_remind_leads(
                 ),
             )
         )
-
-    # Sort mặc định: từ thấp nhất lên xa nhất (0 ngày -> 1 ngày -> 2 ngày...)
-    reverse_sort = (sort_order == "desc")
-    items.sort(key=lambda x: x.days_since_last_contact, reverse=reverse_sort)
-
-    total_filtered = len(items)
-    total_pages = (total_filtered + size - 1) // size if total_filtered > 0 else 1
-    paginated = items[(page - 1) * size : page * size]
 
     # Chỉ tải tag_timeline cho 20 dòng của trang hiện tại để lấy remind_tagged_at
     page_cids = [it.conversation_id for it in paginated if it.conversation_id]
@@ -1556,6 +1558,13 @@ def get_deals_list(
     sales_person = resolve_scoped_employee(current_user, "deals", sales_person)
     start, end = resolve_period(start_date, end_date)
 
+    list_cache_key = f"deals_list_{start}_{end}_{sales_person}_{page_id}_{source_page}_{search or ''}_{only_student}_{page}_{size}"
+    with _DEAL_CACHE_LOCK:
+        if list_cache_key in _DEAL_CACHE:
+            ts, val = _DEAL_CACHE[list_cache_key]
+            if time.time() - ts < _DEAL_CACHE_TTL:
+                return val
+
     query = db.query(DealWin).filter(DealWin.timestamp.between(start, end))
 
     if only_student:
@@ -1639,13 +1648,18 @@ def get_deals_list(
         for r in rows
     ]
 
-    return DealWinListResponse(
+    res = DealWinListResponse(
         total=total,
         page=page,
         size=size,
         total_pages=total_pages,
         data=items
     )
+    with _DEAL_CACHE_LOCK:
+        if len(_DEAL_CACHE) >= 120:
+            _DEAL_CACHE.pop(next(iter(_DEAL_CACHE)), None)
+        _DEAL_CACHE[list_cache_key] = (time.time(), res)
+    return res
 
 @app.get("/api/deals/{deal_id}", response_model=DealWinItem)
 def get_deal_detail(

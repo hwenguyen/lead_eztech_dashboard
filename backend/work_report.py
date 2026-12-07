@@ -112,11 +112,12 @@ def get_work_report(
             if now_ts - ts < effective_ttl:
                 return cached_res
 
-    # 1. Lấy danh sách toàn bộ nhân viên từ Leads trong kỳ + DealWin + SalesDeal
-    all_period_leads = classify_leads(db, start, end)
+    # 1. Lấy danh sách toàn bộ nhân viên (bỏ qua quét toàn công ty khi ở chế độ cá nhân Consultant)
     if is_personal:
         employees_list = [emp_clean] if emp_clean else []
+        leads = classify_leads(db, start, end, employee=emp_clean)
     else:
+        all_period_leads = classify_leads(db, start, end)
         emp_set = set()
         for l in all_period_leads.values():
             for e in l.employees:
@@ -131,9 +132,8 @@ def get_work_report(
                     emp_set.add(e)
 
         employees_list = sorted(emp_set, key=lambda x: normalize_text(x))
-
-    # 2. Phân loại Lead của nhân viên được chọn (Nguồn TikTok + Facebook)
-    leads = classify_leads(db, start, end, employee=emp_clean) if emp_clean else all_period_leads
+        # 2. Phân loại Lead của nhân viên được chọn (Nguồn TikTok + Facebook)
+        leads = classify_leads(db, start, end, employee=emp_clean) if emp_clean else all_period_leads
 
     tt_new = 0
     tt_recontact = 0

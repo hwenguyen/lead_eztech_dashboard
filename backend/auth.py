@@ -80,11 +80,18 @@ _EMP_LIST_LOCK = threading.Lock()
 _EMP_LIST_CACHE: Optional[Tuple[float, List[Dict[str, Any]]]] = None
 _EMP_LIST_TTL = 600.0  # 10 phút
 
+# Cache RAM cho AppUser theo username trong get_current_user (giảm 1 SQL query/request)
+_AUTH_USER_LOCK = threading.Lock()
+_AUTH_USER_CACHE: Dict[str, Tuple[float, AppUser]] = {}
+_AUTH_USER_TTL = 120.0  # 2 phút
+
 
 def invalidate_employees_auth_cache():
     global _EMP_LIST_CACHE
     with _EMP_LIST_LOCK:
         _EMP_LIST_CACHE = None
+    with _AUTH_USER_LOCK:
+        _AUTH_USER_CACHE.clear()
 
 
 # ==============================================================================
@@ -487,13 +494,26 @@ def get_current_user(
         )
 
     username = str(payload["sub"]).strip().lower()
+    now_ts = time.time()
+    with _AUTH_USER_LOCK:
+        cached = _AUTH_USER_CACHE.get(username)
+        if cached and (now_ts - cached[0]) < _AUTH_USER_TTL:
+            return cached[1]
+
     user = db.query(AppUser).filter(AppUser.username == username, AppUser.is_active == True).first()
     if not user:
+        with _AUTH_USER_LOCK:
+            _AUTH_USER_CACHE.pop(username, None)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Tài khoản không tồn tại hoặc đã bị ngừng kích hoạt.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    # Tách khỏi Session để các request tiếp theo đọc trực tiếp từ RAM không bị lazy-load
+    db.expunge(user)
+    with _AUTH_USER_LOCK:
+        _AUTH_USER_CACHE[username] = (now_ts, user)
 
     return user
 
@@ -730,19 +750,25 @@ def change_password(
     if req.confirm_password is not None and req.new_password != req.confirm_password:
         raise HTTPException(status_code=400, detail="Mật khẩu mới và xác nhận mật khẩu không trùng khớp.")
 
-    if not verify_password(req.old_password, current_user.salt, current_user.password_hash):
+    db_user = db.query(AppUser).filter(AppUser.id == current_user.id, AppUser.is_active == True).first()
+    if not db_user:
+        raise HTTPException(status_code=404, detail="Tài khoản không tồn tại.")
+
+    if not verify_password(req.old_password, db_user.salt, db_user.password_hash):
         raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không chính xác.")
 
     new_hash, new_salt = hash_password(req.new_password)
-    current_user.password_hash = new_hash
-    current_user.salt = new_salt
-    current_user.is_default_password = False
+    db_user.password_hash = new_hash
+    db_user.salt = new_salt
+    db_user.is_default_password = False
     db.commit()
+    db.refresh(db_user)
+    invalidate_employees_auth_cache()
 
     return {
         "status": "ok",
         "message": "Đổi mật khẩu thành công!",
-        "user": build_user_info_response(current_user),
+        "user": build_user_info_response(db_user),
     }
 
 

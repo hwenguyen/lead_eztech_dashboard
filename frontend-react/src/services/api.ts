@@ -17,8 +17,10 @@ const NO_CACHE_SUBSTRINGS = [
   '/add-friend/history',
   '/admin/backfill/status',
   '/ai/',
-  '/templates',
-  '/bulletin/',
+  '/bulletin/unread-count',
+  '/bulletin/admin/',
+  '/bulletin/cron/',
+  '/bulletin/checklists/pending-rollover',
   '/auth/me',
   '/auth/login',
   '/auth/logout',
@@ -30,6 +32,9 @@ const NO_CACHE_SUBSTRINGS = [
 // Các POST chỉ đọc / không làm bẩn dữ liệu dashboard -> không xóa cache toàn app
 const READONLY_POST_SUBSTRINGS = [
   '/ai/chat',
+  '/ai/copilot/chat',
+  '/ai/copilot/lookup',
+  '/work-report/ai-autofill',
   '/broadcast/preview',
   '/add-friend/parse-phones',
   '/auth/login',
@@ -99,7 +104,23 @@ apiClient.interceptors.response.use(
     if (method && ['post', 'put', 'delete', 'patch'].includes(method) && !reqUrl.includes('/data-export/')) {
       const isReadOnlyPost = method === 'post' && READONLY_POST_SUBSTRINGS.some(sub => reqUrl.includes(sub));
       if (!isReadOnlyPost) {
-        clearClientApiCache();
+        // Xóa cache theo từng domain để không làm mất cache của các tab khác khi Consultant thao tác
+        if (reqUrl.includes('/bulletin/')) {
+          clearClientApiCache('/bulletin/');
+        } else if (reqUrl.includes('/templates')) {
+          clearClientApiCache('/templates');
+        } else if (reqUrl.includes('/deal-entry/') || reqUrl.includes('/deals/')) {
+          clearClientApiCache('/deal-entry/');
+          clearClientApiCache('/deals/');
+          clearClientApiCache('/class-list/');
+          clearClientApiCache('/work-report');
+        } else if (reqUrl.includes('/ai/copilot/execute')) {
+          clearClientApiCache('/bulletin/');
+          clearClientApiCache('/deal-entry/');
+          clearClientApiCache('/deals/');
+        } else {
+          clearClientApiCache();
+        }
       }
     }
     return response;

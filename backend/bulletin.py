@@ -106,6 +106,8 @@ _POST_STATS_CACHE: Optional[Tuple[float, Dict[str, Any]]] = None
 _POST_STATS_TTL = 300.0
 _USER_READ_COUNT_CACHE: Dict[int, Tuple[float, int]] = {}
 _USER_READ_COUNT_TTL = 60.0
+_POSTS_LIST_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_POSTS_LIST_TTL = 60.0
 
 
 def clear_bulletin_meta_cache():
@@ -113,11 +115,15 @@ def clear_bulletin_meta_cache():
     with _META_CACHE_LOCK:
         _POST_STATS_CACHE = None
         _USER_READ_COUNT_CACHE.clear()
+        _POSTS_LIST_CACHE.clear()
 
 
 def _invalidate_user_read_count(user_id: int):
+    prefix = f"{user_id}|"
     with _META_CACHE_LOCK:
         _USER_READ_COUNT_CACHE.pop(user_id, None)
+        for k in [k for k in _POSTS_LIST_CACHE if k.startswith(prefix)]:
+            _POSTS_LIST_CACHE.pop(k, None)
 
 
 def _get_cached_user_read_count(db: Session, user_id: int) -> int:
@@ -355,6 +361,17 @@ def list_bulletin_posts(
     """Lấy danh sách bản tin từ nhóm EzTech - Data & Finance Service (Column Projection, tối ưu Neon Egress)."""
     if page == 1 and not search and read_status in ("all", "unread", None):
         trigger_bulletin_auto_sync_if_due()
+
+    posts_cache_key = (
+        f"{current_user.id}|{(boss_key or 'all').strip().lower()}|{(read_status or 'all').strip().lower()}|"
+        f"{(search or '').strip()}|{(start_date or '').strip()}|{(end_date or '').strip()}|{page}|{size}"
+    )
+    now_ts = time.time()
+    with _META_CACHE_LOCK:
+        cached_posts = _POSTS_LIST_CACHE.get(posts_cache_key)
+        if cached_posts and (now_ts - cached_posts[0]) < _POSTS_LIST_TTL:
+            return cached_posts[1]
+
     is_adm = _is_admin(current_user)
     query = db.query(BulletinPost).options(
         load_only(
@@ -483,7 +500,7 @@ def list_bulletin_posts(
             "readers": None,
         })
 
-    return {
+    res_payload = {
         "total": int(total),
         "page": page,
         "size": size,
@@ -495,6 +512,11 @@ def list_bulletin_posts(
         },
         "items": items,
     }
+    with _META_CACHE_LOCK:
+        if len(_POSTS_LIST_CACHE) >= 100:
+            _POSTS_LIST_CACHE.pop(next(iter(_POSTS_LIST_CACHE)), None)
+        _POSTS_LIST_CACHE[posts_cache_key] = (time.time(), res_payload)
+    return res_payload
 
 
 @router.post("/posts/read-all")
