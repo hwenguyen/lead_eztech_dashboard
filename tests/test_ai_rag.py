@@ -6,18 +6,23 @@ os.environ["DATABASE_URL"] = "sqlite:///./leads_data.db"
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from datetime import timedelta
+from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from database.models import Base, KnowledgeChunk, SalesDeal, DimLead, FactLeadActivity, RawConversation, Comment, get_vn_now
+from database.models import AppConfig, AppUser, Base, KnowledgeChunk, SalesDeal, DimLead, FactLeadActivity, RawConversation, Comment, get_vn_now
 from backend.ai_rag import (
+    AI_ASSISTANTS,
+    ChatRequest,
     split_text_into_chunks,
     cosine_similarity,
     retrieve_relevant_chunks,
     build_live_data_context,
+    chat_with_assistant,
     clear_ai_knowledge_cache,
     _parse_daily_review_json,
     _collect_recent_customer_messages_sample,
 )
+from etl.b2b_b2c_learner import run_b2b_b2c_learn
 
 
 def test_ai_rag_pipeline():
@@ -218,5 +223,188 @@ def test_ai_rag_pipeline():
     print("ALL AI RAG TESTS PASSED!")
 
 
+def test_b2b_b2c_assistant_and_learner():
+    assert AI_ASSISTANTS["b2b_b2c"]["categories"] == ["b2b_b2c", "sale", "chung"]
+
+    test_engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(bind=test_engine)
+    TestSession = sessionmaker(bind=test_engine)
+
+    with TestSession() as db:
+        clear_ai_knowledge_cache()
+        now_vn = get_vn_now()
+        user_admin = AppUser(
+            username="admin_u",
+            password_hash="x",
+            salt="s",
+            full_name="Nguyen Gia Huy",
+            role="admin",
+            is_active=True,
+        )
+        db.add(user_admin)
+        db.add_all([
+            KnowledgeChunk(
+                doc_id="doc_b2b_1",
+                doc_name="Flow B2B",
+                category="b2b_b2c",
+                chunk_index=0,
+                content="Flow B2B: Dùng Excel + Power Query để dễ triển khai và tối ưu chi phí cho doanh nghiệp.",
+                embedding=[0.95, 0.05, 0.0],
+            ),
+            KnowledgeChunk(
+                doc_id="doc_kt_only",
+                doc_name="Kế toán nội bộ",
+                category="ke_toan",
+                chunk_index=0,
+                content="Tài khoản VPBank 9999336666 chỉ dùng cho thu tiền kế toán.",
+                embedding=[0.05, 0.95, 0.0],
+            ),
+        ])
+
+        # Seed khách B2B không có SĐT (phone_number=None) và 1 khách B2B có SĐT
+        ld_oanh = DimLead(
+            customer_id="cust_oanh",
+            name="Hoàng Oanh",
+            phone_number=None,
+            page_id="Tuấn Anh Data",
+            first_created_at=now_vn - timedelta(days=5),
+        )
+        ld_an = DimLead(
+            customer_id="cust_an",
+            name="Viên Kim An",
+            phone_number="0764168166",
+            page_id="Eztech Phân Tích Dữ Liệu",
+            first_created_at=now_vn - timedelta(days=3),
+        )
+        db.add_all([ld_oanh, ld_an])
+        db.flush()
+        db.add_all([
+            FactLeadActivity(
+                lead_id=ld_oanh.id,
+                conversation_id="pzl_u_b2b_oanh",
+                status_tag="B2C,Có thông tin,B2B",
+                assigned_users="Nguyen Gia Huy",
+                message_count=45,
+                contacted_at=now_vn - timedelta(hours=4),
+                updated_at=now_vn - timedelta(hours=4),
+            ),
+            FactLeadActivity(
+                lead_id=ld_an.id,
+                conversation_id="pzl_u_b2b_an",
+                status_tag="Quan tâm sâu,B2B",
+                assigned_users="Trần Đạt",
+                message_count=30,
+                contacted_at=now_vn - timedelta(days=1),
+                updated_at=now_vn - timedelta(days=1),
+            ),
+        ])
+        db.add_all([
+            RawConversation(
+                pancake_id="pzl_u_b2b_oanh",
+                page_id="Tuấn Anh Data",
+                payload={
+                    "messages": [
+                        {"message": "<div>Bên chị muốn tự động hóa báo cáo công nợ nhiều chi nhánh bằng Excel</div>", "role": "Khách hàng", "inserted_at": "2026-12-02T09:00:00"},
+                        {"message": "<div>Bên em đề xuất mình sử dụng Excel + Power Query để dễ quản trị mà chi phí hợp lý nhé ạ.</div>", "role": "Admin", "inserted_at": "2026-12-03T09:03:49"},
+                        {"message": "<div>Gửi thêm case chi tiết qua số 0912345678 giúp chị nhé</div>", "role": "Khách hàng", "inserted_at": "2026-12-04T10:00:00"},
+                        {"message": "<div>Dạ em xin file mẫu để dựng SOW và plan triển khai gửi mình ạ.</div>", "role": "Admin", "inserted_at": "2026-12-05T11:00:00"},
+                    ],
+                    "notes": [{"message": "Khách doanh nghiệp chuỗi cửa hàng cần SOW Power Query", "created_by": {"fb_name": "Nguyen Gia Huy"}}],
+                },
+            ),
+            RawConversation(
+                pancake_id="pzl_u_b2b_an",
+                page_id="Eztech Phân Tích Dữ Liệu",
+                payload={
+                    "messages": [
+                        {"message": "<div>Bên anh cần Power BI kết nối ERP</div>", "role": "Khách hàng", "inserted_at": "2026-12-01T08:00:00"},
+                        {"message": "<div>Dạ bên em tư vấn giải pháp Power BI doanh nghiệp ạ</div>", "role": "Admin", "inserted_at": "2026-12-01T08:05:00"},
+                    ]
+                },
+            ),
+        ])
+        db.commit()
+
+        # 1. RAG chỉ lấy category b2b_b2c / sale / chung, không dính ke_toan
+        rag_hits = retrieve_relevant_chunks(db, "giải pháp Power Query chi phí hợp lý B2B", ["b2b_b2c", "sale", "chung"], api_key="", top_k=5)
+        assert len(rag_hits) == 1 and rag_hits[0]["doc_name"] == "Flow B2B"
+
+        # 2. Tra cứu theo SĐT qua b2b_b2c
+        ctx_phone, _ = build_live_data_context(db, "b2b_b2c", "Tóm tắt nhu cầu khách 0764168166")
+        assert "Power BI kết nối ERP" in ctx_phone
+
+        # 3. Tra cứu theo TÊN khi khách B2B không có SĐT
+        ctx_name, tools_name = build_live_data_context(db, "b2b_b2c", "Tóm tắt nhu cầu và lên SOW cho khách Hoàng Oanh")
+        assert "Hoàng Oanh" in ctx_name
+        assert "Excel + Power Query" in ctx_name
+        assert "chuỗi cửa hàng cần SOW Power Query" in ctx_name
+        assert any("Hoàng Oanh" in t for t in tools_name)
+
+        # 4. RBAC scoped_emp chặn đúng khi khách thuộc nhân sự khác
+        ctx_block, _ = build_live_data_context(db, "b2b_b2c", "Lên SOW cho khách Hoàng Oanh", scoped_emp="Sale Khác")
+        assert "GIỚI HẠN PHẠM VI" in ctx_block and "Excel + Power Query" not in ctx_block
+
+        # 5. Danh sách tổng hợp B2B
+        ctx_list, _ = build_live_data_context(db, "b2b_b2c", "Tổng hợp danh sách khách B2B gần đây")
+        assert "Hoàng Oanh" in ctx_list and "Viên Kim An" in ctx_list
+
+        # 6. chat_with_assistant bật enable_search=True cho b2b_b2c và False cho sale
+        captured_calls = []
+
+        def _fake_gemini(**kwargs):
+            captured_calls.append(kwargs)
+            return "Trả lời test B2B", "gemini-3.1-flash-lite", True
+
+        with patch("backend.ai_rag.call_gemini_generate", side_effect=_fake_gemini):
+            res_b2b = chat_with_assistant(
+                ChatRequest(assistant_id="b2b_b2c", question="Lên SOW cho Hoàng Oanh"),
+                current_user=user_admin,
+                db=db,
+            )
+            assert res_b2b["assistant_id"] == "b2b_b2c"
+            assert "Google Search Grounding" in res_b2b["tools_used"]
+            assert captured_calls[-1]["enable_search"] is True
+
+            chat_with_assistant(
+                ChatRequest(assistant_id="sale", question="Chào chị ạ"),
+                current_user=user_admin,
+                db=db,
+            )
+            assert captured_calls[-1]["enable_search"] is False
+
+        # 7. ETL b2b_b2c_learner học vào category b2b_b2c, ẩn SĐT, và chống học trùng
+        seen_prompts = []
+
+        def _fake_extract(convs_text, kind, api_key):
+            seen_prompts.append((kind, convs_text))
+            if kind == "flow":
+                return ["Flow B2B học được: Hỏi rõ số chi nhánh & công cụ đang dùng trước khi đề xuất Excel + Power Query."]
+            return ["B2B | Chuỗi cửa hàng | Tự động hóa báo cáo công nợ | Excel + Power Query | SOW: chuẩn hóa file + dashboard mẫu."]
+
+        with patch("etl.b2b_b2c_learner._resolve_gemini_key", return_value="fake_key"), patch(
+            "etl.b2b_b2c_learner._call_gemini_extract_b2b_b2c", return_value=[]
+        ), patch("etl.b2b_b2c_learner._embed_batch", side_effect=lambda texts, key: [[0.5] * 3 for _ in texts]):
+            # Khi Gemini lỗi/rỗng -> không được ghi đè seen_convs hoặc last_run
+            fail_cnt = run_b2b_b2c_learn(db, days_back=7, backfill=True, force=True)
+            assert fail_cnt == 0
+            assert db.query(AppConfig).filter(AppConfig.config_key == "ai_b2b_b2c_seen_convs").first() is None
+
+        with patch("etl.b2b_b2c_learner._resolve_gemini_key", return_value="fake_key"), patch(
+            "etl.b2b_b2c_learner._call_gemini_extract_b2b_b2c", side_effect=_fake_extract
+        ), patch("etl.b2b_b2c_learner._embed_batch", side_effect=lambda texts, key: [[0.5] * 3 for _ in texts]):
+            added_cnt = run_b2b_b2c_learn(db, days_back=7, backfill=True, force=True)
+            assert added_cnt == 2
+            assert any("0912345678" not in txt and "[SĐT]" in txt for _, txt in seen_prompts)
+            stored = db.query(KnowledgeChunk).filter(KnowledgeChunk.category == "b2b_b2c", KnowledgeChunk.created_by == "b2b_b2c_learner_etl").all()
+            assert len(stored) == 2
+
+            # Chạy incremental lại (force=True nhưng backfill=False) -> seen_ids đã lưu nên bỏ qua hội thoại cũ
+            added_again = run_b2b_b2c_learn(db, days_back=7, backfill=False, force=True)
+            assert added_again == 0
+
+    print("test_b2b_b2c_assistant_and_learner PASSED")
+
+
 if __name__ == "__main__":
     test_ai_rag_pipeline()
+    test_b2b_b2c_assistant_and_learner()

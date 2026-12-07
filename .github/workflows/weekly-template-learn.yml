@@ -18,6 +18,10 @@ on:
         description: 'Chạy ngay dù vừa chạy trong 6 ngày gần đây (true/false)'
         required: false
         default: 'false'
+      backfill:
+        description: 'Học lại toàn bộ hội thoại B2B/B2C lịch sử (true/false)'
+        required: false
+        default: 'false'
 
 concurrency:
   group: weekly-template-learn
@@ -55,3 +59,20 @@ jobs:
             FORCE_FLAG="--force"
           fi
           python -m etl.weekly_template_learner --days ${{ github.event.inputs.days || '7' }} --limit ${{ github.event.inputs.limit || '25' }} $FORCE_FLAG
+
+      - name: Học Flow & Case B2B/B2C tuần qua vào Kho tri thức RAG
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SKIP_ENSURE_SCHEMA: 'true'
+        run: |
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          BACKFILL_FLAG=""
+          if [ "${{ github.event.inputs.backfill }}" = "true" ]; then
+            BACKFILL_FLAG="--backfill"
+          fi
+          python -m etl.b2b_b2c_learner --days ${{ github.event.inputs.days || '7' }} $FORCE_FLAG $BACKFILL_FLAG

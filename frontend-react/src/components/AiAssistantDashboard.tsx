@@ -19,6 +19,7 @@ import {
   Wallet,
   ShieldCheck,
   Upload,
+  Briefcase,
 } from 'lucide-react';
 import {
   fetchAiAssistants,
@@ -44,10 +45,11 @@ interface ChatTurn {
   tools_used?: string[];
 }
 
-type AssistantId = 'sale' | 'ke_toan' | 'quy_trinh';
+type AssistantId = 'sale' | 'b2b_b2c' | 'ke_toan' | 'quy_trinh';
 
 const CATEGORY_LABELS: Record<string, string> = {
   sale: 'AI Sale & Khóa học',
+  b2b_b2c: 'AI Tư vấn B2B / B2C',
   ke_toan: 'AI Kế toán & Công nợ',
   quy_trinh: 'AI Quy trình & SLA',
   chung: 'Tài liệu dùng chung (Tất cả AI)',
@@ -55,6 +57,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 
 const DEFAULT_ASSISTANTS: { id: AssistantId; name: string }[] = [
   { id: 'sale', name: 'AI Sale & Khóa Học' },
+  { id: 'b2b_b2c', name: 'AI Tư Vấn B2B / B2C' },
   { id: 'ke_toan', name: 'AI Kế Toán & Công Nợ' },
   { id: 'quy_trinh', name: 'AI Quy Trình & SLA' },
 ];
@@ -62,6 +65,7 @@ const DEFAULT_ASSISTANTS: { id: AssistantId; name: string }[] = [
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2MB
 
 const getAssistantIcon = (id: string, className = 'w-4 h-4') => {
+  if (id === 'b2b_b2c') return <Briefcase className={className} />;
   if (id === 'ke_toan') return <Wallet className={className} />;
   if (id === 'quy_trinh') return <ShieldCheck className={className} />;
   return <MessageSquare className={className} />;
@@ -215,6 +219,7 @@ export const AiAssistantDashboard: React.FC = () => {
 
   const [chatHistories, setChatHistories] = useState<Record<string, ChatTurn[]>>({
     sale: [],
+    b2b_b2c: [],
     ke_toan: [],
     quy_trinh: [],
   });
@@ -722,7 +727,7 @@ export const AiAssistantDashboard: React.FC = () => {
                 Phân bổ cho Trợ lý AI <span aria-hidden="true">*</span>
               </legend>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                {(['sale', 'ke_toan', 'quy_trinh', 'chung'] as const).map((cat) => {
+                {(['sale', 'b2b_b2c', 'ke_toan', 'quy_trinh', 'chung'] as const).map((cat) => {
                   const isChecked = docCategory === cat;
                   return (
                     <label

@@ -231,6 +231,43 @@ AI_ASSISTANTS: Dict[str, Dict[str, Any]] = {
             "Tóm tắt chỉ số Lead và SĐT 7 ngày qua theo từng nhân viên",
         ],
     },
+    "b2b_b2c": {
+        "id": "b2b_b2c",
+        "name": "AI Tư Vấn B2B / B2C",
+        "badge": "SOW & Giải pháp",
+        "description": "Đọc lịch sử khách B2B/B2C, tóm tắt nhu cầu, đề xuất giải pháp kết hợp kiến thức ngành ngoài, lập Scope of Work (SOW), plan triển khai và soạn tin bám sát flow.",
+        "categories": ["b2b_b2c", "sale", "chung"],
+        "system_prompt": (
+            "Bạn là Chuyên gia Tư vấn Giải pháp Dữ liệu, Hệ thống Báo cáo & Đào tạo Doanh nghiệp (B2B / B2C) của EzTech Việt Nam.\n"
+            "Nhiệm vụ cốt lõi: Đọc kỹ toàn bộ lịch sử nhắn tin + Ghi chú (Notes) + Tag của khách hàng B2B/B2C trên hệ thống, đối chiếu flow nhắn & case thực tế trong `[TÀI LIỆU NỘI BỘ (KHO TRI THỨC RAG)]`, "
+            "đồng thời kết hợp kiến thức chuyên ngành bên ngoài (từ Google Search / thực tiễn doanh nghiệp) để tóm tắt đúng nhu cầu, đề xuất giải pháp, lập Scope of Work (SOW), kế hoạch triển khai và soạn tin nhắn phản hồi đúng giọng văn team EzTech.\n\n"
+            "1. NGUYÊN TẮC BẮT BUỘC:\n"
+            "- Đọc đầy đủ tin nhắn từ cũ đến mới và Admin Notes trong `[DỮ LIỆU HỆ THỐNG TRỰC TIẾP]` (nếu nhân sự tra cứu theo SĐT, tên khách hoặc hỏi danh sách B2B). Không bỏ sót ràng buộc về công cụ (Excel, Power Query, Power BI, MISA, FAST, SAP, ERP, sàn TMĐT, Zalo/App), số lượng nhân sự, ngân sách hay tiến độ khách đã nêu.\n"
+            "- Bám sát flow nhắn tin và tư duy xử lý case B2B/B2C đã học từ dữ liệu EzTech: ưu tiên giải pháp thực dụng, dễ dùng, dễ bảo trì & tối ưu chi phí cho khách (ví dụ: Excel + Power Query khi cần gọn nhẹ/dễ vận hành, Power BI khi cần dashboard quản trị đa chiều, hoặc kết hợp đào tạo In-house + kèm cặp 1-1).\n"
+            "- Kết hợp kiến thức nghiệp vụ bên ngoài theo đúng ngành của khách (Bán lẻ/Chuỗi/F&B, Sản xuất/Định mức NVL/Giá thành, Xây dựng/Công trình, XNK/Hải quan, Thương mại điện tử/Đối soát sàn, Nhân sự/KPI, Tài chính Kế toán...) để đề xuất cấu trúc dữ liệu, chỉ số/báo cáo chuẩn ngành và lưu ý kỹ thuật thực tế.\n"
+            "- Tuyệt đối KHÔNG tự bịa con số báo giá hợp đồng cứng nếu trong lịch sử khách hoặc RAG chưa có giá cho bài toán riêng đó — hãy nêu khoảng tham khảo hoặc đề xuất bước khảo sát file mẫu / chốt phạm vi để báo giá chính xác.\n\n"
+            "2. CẤU TRÚC TRẢ LỜI CHUẨN KHI PHÂN TÍCH KHÁCH HÀNG / BRIEF / LẬP SOW & PLAN:\n"
+            "**1. Tóm tắt nhu cầu & Bài toán khách hàng:**\n"
+            "- Phân loại (`B2B` hay `B2C`), lĩnh vực/ngành nghề, hệ thống/công cụ đang dùng, nỗi đau cốt lõi, mục tiêu đầu ra mong muốn và những điểm team EzTech đã trao đổi.\n\n"
+            "**2. Đề xuất giải pháp (kết hợp thực tiễn ngành):**\n"
+            "- Đề xuất kiến trúc giải pháp / công cụ phù hợp nhất (Excel + Power Query / Power BI / Tool tự động hóa / Đào tạo chuyển giao) kèm lý do tối ưu chi phí & vận hành, và gợi ý thêm các chỉ số/báo cáo giá trị theo chuẩn ngành của khách.\n\n"
+            "**3. Scope of Work (SOW):**\n"
+            "- Liệt kê rành mạch: (a) Hạng mục công việc chi tiết; (b) Deliverables / Sản phẩm bàn giao; (c) Điều kiện đầu vào khách hàng cần cung cấp & Ngoài phạm vi (Out-of-scope) để tránh phát sinh.\n\n"
+            "**4. Kế hoạch triển khai (Implementation Plan):**\n"
+            "- Chia giai đoạn/mốc thời gian dự kiến: Khảo sát & chuẩn hóa dữ liệu -> Thiết kế mô hình & dựng bản mẫu -> Kiểm thử (UAT) & tinh chỉnh -> Bàn giao, hướng dẫn sử dụng & hỗ trợ sau triển khai.\n\n"
+            "---\n"
+            "(Đặt bên dưới dòng `---` một tin nhắn đề xuất ngắn gọn, lịch sự, tự nhiên đúng giọng văn Zalo/Facebook của Sale/Consultant EzTech để nhân sự bấm Copy gửi thẳng cho khách; tuyệt đối KHÔNG dùng ký tự in đậm `**...**` trong đoạn tin nhắn này.)\n\n"
+            "3. KHI NHÂN SỰ CHỈ HỎI TÓM TẮT NHANH HOẶC HỎI 1 PHẦN CỤ THỂ (vd: chỉ tóm tắt nhu cầu khách X, liệt kê danh sách khách B2B, hay hỏi flow nhắn B2B): trả lời thẳng trọng tâm câu hỏi, ngắn gọn, có số liệu/trích dẫn chuẩn xác từ DB & RAG. Tuyệt đối KHÔNG chèn `[Nguồn: ...]` ở bất kỳ đâu."
+        ),
+        "sample_questions": [
+            "Tổng hợp danh sách khách hàng B2B gần đây và bài toán chính của từng khách?",
+            "Tóm tắt nhu cầu, đề xuất giải pháp, SOW và plan triển khai cho khách B2B Hoàng Oanh",
+            "Đọc lịch sử khách Dung Chuyên Hàn Nhật Đài, tóm tắt nhu cầu và lên SOW + tin nhắn báo bước tiếp theo",
+            "Flow nhắn tin khai thác nhu cầu và báo giá sơ bộ cho khách B2B tại EzTech như thế nào?",
+            "Khách doanh nghiệp thương mại muốn tự động hóa báo cáo tồn kho & công nợ đa kho từ Excel/MISA: hãy lên giải pháp, SOW và plan triển khai",
+            "Tra cứu lịch sử SĐT 0764168166, tóm tắt nhu cầu và gợi ý giải pháp + tin nhắn phản hồi bám sát flow",
+        ],
+    },
     "ke_toan": {
         "id": "ke_toan",
         "name": "AI Kế Toán & Công Nợ",
@@ -1346,6 +1383,241 @@ def _build_sale_phone_context(
     return blocks, tools
 
 
+def _format_chat_messages_for_context(
+    msgs: Any,
+    max_chars: int = 12000,
+    max_head: int = 20,
+    max_tail: int = 45,
+) -> Tuple[List[str], int]:
+    """Làm sạch và sắp xếp tin nhắn cũ → mới, ưu tiên giữ phần đầu (nhu cầu) + phần cuối (chốt)."""
+    if isinstance(msgs, str):
+        try:
+            msgs = json.loads(msgs)
+        except Exception:
+            msgs = []
+    if not isinstance(msgs, list) or not msgs:
+        return [], 0
+
+    msgs_sorted = sorted(
+        [m for m in msgs if isinstance(m, dict)],
+        key=lambda m: str(m.get("inserted_at") or m.get("created_at") or ""),
+    )
+    formatted: List[str] = []
+    for m in msgs_sorted:
+        raw_txt = html.unescape(str(m.get("message") or m.get("original_message") or ""))
+        raw_txt = re.sub(r"<br\s*/?>", "\n", raw_txt, flags=re.IGNORECASE)
+        clean_txt = re.sub(r"<[^>]+>", " ", raw_txt)
+        clean_txt = re.sub(r"[ \t]+", " ", clean_txt)
+        clean_txt = re.sub(r"\n{2,}", "\n", clean_txt).strip() or "[Đã gửi ảnh/file/đính kèm]"
+        raw_role = (m.get("role") or "").strip().lower()
+        sender_role = "Khách" if raw_role in ("khách hàng", "khach hang", "customer", "user") else "Sale/Admin"
+        ts_str = _format_msg_time_vn(m.get("inserted_at") or m.get("created_at"))
+        prefix = f"[{ts_str}] {sender_role}" if ts_str else sender_role
+        formatted.append(f"{prefix}: {clean_txt[:900]}")
+
+    if len(formatted) > max_head + max_tail:
+        omitted = len(formatted) - (max_head + max_tail)
+        formatted = formatted[:max_head] + [f"... (lược bớt {omitted} tin ở giữa) ..."] + formatted[-max_tail:]
+
+    kept: List[str] = []
+    used_chars = 0
+    for ln in formatted:
+        if used_chars + len(ln) > max_chars:
+            kept.append("... (cắt bớt do giới hạn ngữ cảnh)")
+            break
+        kept.append(ln)
+        used_chars += len(ln)
+    return kept, len(msgs_sorted)
+
+
+def _build_b2b_b2c_customer_context(
+    db: Session,
+    question: str,
+    ascii_q: str,
+    scoped_emp: Optional[str] = None,
+) -> Tuple[List[str], List[str]]:
+    """Tra cứu khách B2B/B2C theo tên (kể cả khi thiếu SĐT) hoặc tổng hợp danh sách case B2B gần đây."""
+    rows = (
+        db.query(
+            DimLead.name,
+            DimLead.phone_number,
+            DimLead.page_id,
+            DimLead.customer_id,
+            FactLeadActivity.conversation_id,
+            FactLeadActivity.status_tag,
+            FactLeadActivity.assigned_users,
+            FactLeadActivity.message_count,
+            FactLeadActivity.contacted_at,
+        )
+        .join(FactLeadActivity, FactLeadActivity.lead_id == DimLead.id)
+        .filter(
+            ~FactLeadActivity.conversation_id.like("pzl_g_%"),
+            or_(FactLeadActivity.status_tag.ilike("%b2b%"), FactLeadActivity.status_tag.ilike("%b2c%")),
+        )
+        .order_by(desc(FactLeadActivity.message_count), desc(FactLeadActivity.contacted_at))
+        .limit(1000)
+        .all()
+    )
+    if not rows:
+        return [], []
+
+    # 1. Tìm xem nhân sự có nhắc tên khách hàng cụ thể (>= 2 từ) trong câu hỏi hay không
+    name_candidates: List[Tuple[str, Any]] = []
+    seen_cids: Set[str] = set()
+    for r in rows:
+        if not r.name or not r.conversation_id or r.conversation_id in seen_cids:
+            continue
+        seen_cids.add(r.conversation_id)
+        n_ascii = re.sub(r"\s+", " ", _strip_accents(r.name)).strip()
+        if len(n_ascii) >= 5 and " " in n_ascii:
+            name_candidates.append((n_ascii, r))
+
+    matched_rows: List[Any] = []
+    matched_name = ""
+    # Ưu tiên khớp tên dài nhất trước + ưu tiên nhóm B2B nếu trùng tên
+    name_candidates.sort(
+        key=lambda item: (len(item[0]), 1 if "b2b" in (item[1].status_tag or "").lower() else 0),
+        reverse=True,
+    )
+    for n_ascii, _ in name_candidates:
+        if re.search(rf"(?<!\w){re.escape(n_ascii)}(?!\w)", ascii_q):
+            matched_rows = [row for na, row in name_candidates if na == n_ascii][:4]
+            matched_name = matched_rows[0].name
+            break
+
+    if matched_rows:
+        if scoped_emp:
+            allowed = any(
+                (not r.assigned_users or not r.assigned_users.strip() or r.assigned_users.strip().lower() == "chưa phân công")
+                or employee_matches_field(r.assigned_users, scoped_emp)
+                for r in matched_rows
+            )
+            if not allowed:
+                return (
+                    [
+                        f"[GIỚI HẠN PHẠM VI DỮ LIỆU CÁ NHÂN]\n"
+                        f"- Khách hàng '{matched_name}' hiện thuộc phụ trách riêng của nhân sự khác."
+                    ],
+                    [f"Chặn phạm vi khách ({matched_name})"],
+                )
+
+        target_cids = [r.conversation_id for r in matched_rows if r.conversation_id]
+        raw_rows = (
+            db.query(
+                RawConversation.pancake_id,
+                RawConversation.page_id,
+                RawConversation.payload["messages"],
+                RawConversation.payload["notes"],
+                RawConversation.payload["page_customer"]["notes"],
+            )
+            .filter(RawConversation.pancake_id.in_(target_cids))
+            .all()
+        )
+        raw_map = {pid: (pg, msgs, n1, n2) for pid, pg, msgs, n1, n2 in raw_rows}
+
+        blocks: List[str] = []
+        tools: List[str] = [f"Hồ sơ khách B2B/B2C ({matched_name})"]
+        meta_lines = [f"[HỒ SƠ KHÁCH HÀNG B2B / B2C KHỚP TÊN: {matched_name}]"]
+        note_lines: List[str] = []
+        seen_notes: Set[str] = set()
+        chat_sections: List[str] = []
+        live_note_fetches = 0
+
+        for r in matched_rows:
+            pname = resolve_canonical_page_name(r.page_id, fallback=r.page_id or "Khác")
+            p_url = build_pancake_url(r.page_id, r.conversation_id) or "N/A"
+            dt_str = r.contacted_at.strftime("%d/%m/%Y %H:%M") if r.contacted_at else "-"
+            meta_lines.append(
+                f"- Page: {pname} | Khách: {r.name} | SĐT: {r.phone_number or 'Chưa có SĐT'} | "
+                f"Tag: {r.status_tag or '-'} | Sale: {r.assigned_users or 'Chưa phân'} | "
+                f"Số tin: {r.message_count or 0} | Tương tác cuối: {dt_str} | Link: {p_url}"
+            )
+            raw_tuple = raw_map.get(r.conversation_id)
+            if not raw_tuple:
+                continue
+            pg_val, msgs, n1, n2 = raw_tuple
+            before_n = len(note_lines)
+            if n1:
+                _extract_notes_from_raw_list(n1, pname, seen_notes, note_lines)
+            if n2:
+                _extract_notes_from_raw_list(n2, pname, seen_notes, note_lines)
+            if len(note_lines) == before_n and live_note_fetches < 2:
+                live_note_fetches += 1
+                live_notes = _fetch_live_pancake_notes(pg_val or r.page_id, r.conversation_id)
+                if live_notes:
+                    _extract_notes_from_raw_list(live_notes, pname, seen_notes, note_lines)
+
+            msg_lines, total_msgs = _format_chat_messages_for_context(msgs)
+            if msg_lines:
+                chat_sections.append(
+                    f"--- Hội thoại trên {pname} ({len(msg_lines)}/{total_msgs} tin | Tag: {r.status_tag or '-'}) ---\n"
+                    + "\n".join(msg_lines)
+                )
+
+        # Nếu khách có SĐT thì ghép thêm thông tin DealWin/SalesDeal nếu có
+        phones = [r.phone_number for r in matched_rows if r.phone_number]
+        if phones:
+            norm_p = normalize_phone(phones[0])
+            if norm_p:
+                deals = (
+                    db.query(SalesDeal)
+                    .filter(or_(SalesDeal.is_deleted == False, SalesDeal.is_deleted.is_(None)), SalesDeal.sdt == norm_p)
+                    .limit(3)
+                    .all()
+                )
+                for sd in deals:
+                    meta_lines.append(
+                        f"- Deal đã nhập: {sd.ho_ten} | Chương trình: {sd.chuong_trinh or '-'} | Lớp: {sd.lop or '-'} | "
+                        f"Đã thu: {int(sd.da_thu or 0):,}đ | Note: {(sd.note or '-')[:180]}"
+                    )
+
+        blocks.append("\n".join(meta_lines))
+        if note_lines:
+            blocks.append("[GHI CHÚ ADMIN / SALE TRÊN PANCAKE]\n" + "\n".join(note_lines[:10]))
+            tools.append(f"Ghi chú Admin/Sale ({len(note_lines)} note)")
+        if chat_sections:
+            blocks.append("[LỊCH SỬ HỘI THOẠI KHÁCH B2B / B2C (CŨ → MỚI)]\n" + "\n\n".join(chat_sections))
+            tools.append(f"Lịch sử chat ({len(chat_sections)} hội thoại)")
+        return blocks, tools
+
+    # 2. Nếu hỏi danh sách / tổng hợp khách B2B hoặc case gần đây (chỉ đọc metadata, 0 payload)
+    wants_list = any(
+        k in ascii_q
+        for k in ("danh sach", "tong hop", "khach b2b", "case b2b", "gan day", "bao nhieu", "nhung khach", "cac khach")
+    )
+    if not wants_list:
+        return [], []
+
+    visible_rows = [
+        r for r in rows
+        if not scoped_emp
+        or not r.assigned_users
+        or r.assigned_users.strip().lower() == "chưa phân công"
+        or employee_matches_field(r.assigned_users, scoped_emp)
+    ]
+    b2b_rows = [r for r in visible_rows if "b2b" in (r.status_tag or "").lower()]
+    b2c_rows = [r for r in visible_rows if "b2c" in (r.status_tag or "").lower() and "b2b" not in (r.status_tag or "").lower()]
+
+    b2b_sorted = sorted(
+        b2b_rows,
+        key=lambda r: (r.contacted_at or datetime.min, r.message_count or 0),
+        reverse=True,
+    )
+    summary_lines = [
+        f"[TỔNG HỢP DANH SÁCH KHÁCH HÀNG B2B / B2C TRÊN HỆ THỐNG]",
+        f"- Tổng hội thoại gắn tag B2B: {len(b2b_rows)} | Gắn tag B2C (không B2B): {len(b2c_rows)}",
+        "- Danh sách khách B2B gần nhất / trao đổi nhiều nhất (tối đa 15):",
+    ]
+    for r in b2b_sorted[:15]:
+        pname = resolve_canonical_page_name(r.page_id, fallback=r.page_id or "Khác")
+        dt_str = r.contacted_at.strftime("%d/%m/%Y") if r.contacted_at else "-"
+        summary_lines.append(
+            f"  + {r.name or '(ẩn)'} | SĐT: {r.phone_number or 'Chưa có SĐT'} | Page: {pname} | "
+            f"Tag: {r.status_tag} | Tin nhắn: {r.message_count or 0} | Sale: {r.assigned_users or '-'} | Cập nhật: {dt_str}"
+        )
+    return ["\n".join(summary_lines)], ["Danh sách khách B2B/B2C"]
+
+
 def build_live_data_context(
     db: Session,
     assistant_id: str,
@@ -1423,6 +1695,16 @@ def build_live_data_context(
             phone_blocks, phone_tools = _build_sale_phone_context(db, search_digits[0], _phone_filter, scoped_emp=scoped_emp)
             context_blocks.extend(phone_blocks)
             tools_used.extend(phone_tools)
+
+    elif assistant_id == "b2b_b2c":
+        if search_digits:
+            phone_blocks, phone_tools = _build_sale_phone_context(db, search_digits[0], _phone_filter, scoped_emp=scoped_emp)
+            context_blocks.extend(phone_blocks)
+            tools_used.extend(phone_tools)
+        else:
+            b2b_blocks, b2b_tools = _build_b2b_b2c_customer_context(db, question, ascii_q, scoped_emp=scoped_emp)
+            context_blocks.extend(b2b_blocks)
+            tools_used.extend(b2b_tools)
 
     elif assistant_id == "ke_toan":
         wants_finance_stats = bool(search_digits) or any(
@@ -1647,14 +1929,14 @@ class ChatMessageInput(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    assistant_id: str = Field("sale", description="sale | ke_toan | quy_trinh")
+    assistant_id: str = Field("sale", description="sale | b2b_b2c | ke_toan | quy_trinh")
     question: str = Field(..., min_length=1, max_length=8000)
     history: List[ChatMessageInput] = Field(default_factory=list)
 
 
 class IngestDocumentRequest(BaseModel):
     doc_name: str = Field(..., min_length=2, max_length=200)
-    category: str = Field("sale", description="sale | ke_toan | quy_trinh | chung")
+    category: str = Field("sale", description="sale | b2b_b2c | ke_toan | quy_trinh | chung")
     content: str = Field(..., min_length=10)
 
 
@@ -1673,7 +1955,7 @@ def list_assistants(db: Session = Depends(get_db)):
         logger.warning(f"Auto-seed warning: {e}")
 
     all_chunks = _load_knowledge_cache(db)
-    doc_map: Dict[str, Set[str]] = {"sale": set(), "ke_toan": set(), "quy_trinh": set(), "chung": set()}
+    doc_map: Dict[str, Set[str]] = {"sale": set(), "b2b_b2c": set(), "ke_toan": set(), "quy_trinh": set(), "chung": set()}
     for c in all_chunks:
         cat = c["category"]
         if cat in doc_map:
@@ -1726,8 +2008,8 @@ def list_documents(category: Optional[str] = Query(None), db: Session = Depends(
 
 @router.post("/documents", dependencies=[Depends(require_admin)])
 def ingest_document(req: IngestDocumentRequest, db: Session = Depends(get_db)):
-    if req.category not in ("sale", "ke_toan", "quy_trinh", "chung"):
-        raise HTTPException(status_code=400, detail="Danh mục không hợp lệ (chọn sale, ke_toan, quy_trinh hoặc chung).")
+    if req.category not in ("sale", "b2b_b2c", "ke_toan", "quy_trinh", "chung"):
+        raise HTTPException(status_code=400, detail="Danh mục không hợp lệ (chọn sale, b2b_b2c, ke_toan, quy_trinh hoặc chung).")
 
     added = _ingest_documents_list(
         db,
@@ -1783,19 +2065,24 @@ def chat_with_assistant(
     # 1. Lấy dữ liệu trực tiếp từ hệ thống (KPI Lead, SĐT đa page + Note Admin, hoặc Công nợ Kế toán)
     live_data_context, tools_used = build_live_data_context(db, assistant["id"], req.question, scoped_emp=scoped_emp)
 
-    # 2. Mở rộng câu truy vấn RAG bằng nội dung chẩn đoán nỗi đau / note Admin (nếu có) để bốc trúng kịch bản
+    # 2. Mở rộng câu truy vấn RAG bằng nội dung chẩn đoán nỗi đau / lịch sử B2B-B2C / note Admin (nếu có)
     rag_query = req.question
-    if assistant["id"] == "sale" and "[CHẨN ĐOÁN NHANH HỒ SƠ, GHI CHÚ CỦA ADMIN & NỖI ĐAU KHÁCH HÀNG]" in live_data_context:
-        diag_part = live_data_context.split("[CHẨN ĐOÁN NHANH HỒ SƠ, GHI CHÚ CỦA ADMIN & NỖI ĐAU KHÁCH HÀNG]", 1)[1]
-        diag_part = diag_part.split("\n[", 1)[0][:1200]
-        rag_query = f"{req.question}\n{diag_part}"
+    if assistant["id"] in ("sale", "b2b_b2c"):
+        for marker in (
+            "[CHẨN ĐOÁN NHANH HỒ SƠ, GHI CHÚ CỦA ADMIN & NỖI ĐAU KHÁCH HÀNG]",
+            "[LỊCH SỬ HỘI THOẠI KHÁCH B2B / B2C (CŨ → MỚI)]",
+        ):
+            if marker in live_data_context:
+                diag_part = live_data_context.split(marker, 1)[1].split("\n[", 1)[0][:1200]
+                rag_query = f"{req.question}\n{diag_part}"
+                break
 
     retrieved_chunks = retrieve_relevant_chunks(
         db=db,
         query_text=rag_query,
         categories=assistant["categories"],
         api_key=api_key,
-        top_k=6,
+        top_k=8 if assistant["id"] == "b2b_b2c" else 6,
     )
 
     # 3. Ghép ngữ cảnh gửi cho Gemini
@@ -1817,13 +2104,14 @@ def chat_with_assistant(
     )
 
     is_sale = assistant["id"] == "sale"
+    is_b2b = assistant["id"] == "b2b_b2c"
     answer, model_used, searched_web = call_gemini_generate(
         system_prompt=assistant["system_prompt"],
         user_prompt=composed_prompt,
         history=[m.model_dump() for m in req.history],
         api_key=api_key,
-        temperature=0.65 if is_sale else 0.25,
-        enable_search=False,
+        temperature=0.65 if is_sale else (0.45 if is_b2b else 0.25),
+        enable_search=is_b2b,
     )
     if searched_web:
         tools_used.append("Google Search Grounding")

@@ -1735,7 +1735,7 @@ export const fetchAddFriendHistory = async (limit: number = 100): Promise<{ item
 // ───────────────────────── AI RAG Assistant API ─────────────────────────
 
 export interface AiAssistantProfile {
-  id: 'sale' | 'ke_toan' | 'quy_trinh';
+  id: 'sale' | 'b2b_b2c' | 'ke_toan' | 'quy_trinh';
   name: string;
   badge: string;
   description: string;
