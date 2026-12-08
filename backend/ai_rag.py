@@ -1809,6 +1809,8 @@ def call_gemini_generate(
     api_key: str,
     temperature: float = 0.25,
     enable_search: bool = False,
+    json_mode: bool = False,
+    timeout_sec: int = 20,
 ) -> Tuple[str, str, bool]:
     contents: List[Dict[str, Any]] = []
     for msg in history[-6:]:
@@ -1819,22 +1821,29 @@ def call_gemini_generate(
 
     contents.append({"role": "user", "parts": [{"text": user_prompt}]})
 
+    gen_cfg: Dict[str, Any] = {
+        "temperature": temperature,
+        "maxOutputTokens": 4096,
+        "thinkingConfig": {"thinkingBudget": 0},
+    }
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+
     base_payload: Dict[str, Any] = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
-        "generationConfig": {
-            "temperature": temperature,
-            "maxOutputTokens": 4096,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
+        "generationConfig": gen_cfg,
     }
 
     def _post_gemini(model_name: str, body: Dict[str, Any]) -> requests.Response:
         url = f"{GEMINI_BASE_URL}/v1beta/models/{model_name}:generateContent?key={api_key}"
-        resp = requests.post(url, json=body, timeout=20)
+        resp = requests.post(url, json=body, timeout=timeout_sec)
         if resp.status_code == 400 and "thinking" in resp.text.lower():
-            no_think = {**body, "generationConfig": {"temperature": temperature, "maxOutputTokens": 4096}}
-            resp = requests.post(url, json=no_think, timeout=20)
+            fallback_cfg: Dict[str, Any] = {"temperature": temperature, "maxOutputTokens": 4096}
+            if json_mode:
+                fallback_cfg["responseMimeType"] = "application/json"
+            no_think = {**body, "generationConfig": fallback_cfg}
+            resp = requests.post(url, json=no_think, timeout=timeout_sec)
         return resp
 
     last_error = ""
@@ -3006,6 +3015,18 @@ def _mask_phone_numbers(text: str) -> str:
     return re.sub(r"(?:\+?84|0)\d[\d\s\.\-]{7,11}\d", "[SĐT]", text or "")
 
 
+def _parse_json_dict(raw_text: str) -> Dict[str, Any]:
+    """Chuyển chuỗi JSON (có thể bọc markdown fence) từ Gemini sang dict an toàn."""
+    candidate = _extract_json_candidate(raw_text)
+    if not candidate:
+        return {}
+    try:
+        obj = json.loads(candidate)
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
 @router.post("/insights/winning-patterns")
 def analyze_winning_patterns(
     req: WinningPatternsRequest,
@@ -3154,17 +3175,25 @@ BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown):
         + "\n\n".join(transcript_blocks)[:16500]
     )
 
-    api_key = get_gemini_api_key(db)
-    raw_reply, model_used, _ = call_gemini_generate(
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        history=[],
-        api_key=api_key,
-        temperature=0.3,
-    )
-    parsed = _extract_json_candidate(raw_reply) or {}
-    patterns = parsed.get("patterns") if isinstance(parsed.get("patterns"), list) else []
-    suggested_tpls = parsed.get("suggested_templates") if isinstance(parsed.get("suggested_templates"), list) else []
+    try:
+        api_key = get_gemini_api_key(db)
+        raw_reply, model_used, _ = call_gemini_generate(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            history=[],
+            api_key=api_key,
+            temperature=0.3,
+            json_mode=True,
+            timeout_sec=35,
+        )
+        parsed = _parse_json_dict(raw_reply)
+        patterns = parsed.get("patterns") if isinstance(parsed.get("patterns"), list) else []
+        suggested_tpls = parsed.get("suggested_templates") if isinstance(parsed.get("suggested_templates"), list) else []
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception(f"analyze_winning_patterns failed: {exc}")
+        raise HTTPException(status_code=500, detail=f"Lỗi phân tích mẫu câu chốt: {str(exc)[:180]}")
 
     result = {
         "summary": str(parsed.get("summary") or raw_reply[:500]).strip(),
@@ -3297,15 +3326,23 @@ BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown):
         + (inbox_sample[:9000] if inbox_sample else "(Không có tin nhắn mẫu)")
     )
 
-    api_key = get_gemini_api_key(db)
-    raw_reply, model_used, _ = call_gemini_generate(
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        history=[],
-        api_key=api_key,
-        temperature=0.45,
-    )
-    parsed = _extract_json_candidate(raw_reply) or {}
+    try:
+        api_key = get_gemini_api_key(db)
+        raw_reply, model_used, _ = call_gemini_generate(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            history=[],
+            api_key=api_key,
+            temperature=0.45,
+            json_mode=True,
+            timeout_sec=35,
+        )
+        parsed = _parse_json_dict(raw_reply)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception(f"mine_content_ideas failed: {exc}")
+        raise HTTPException(status_code=500, detail=f"Lỗi đào ý tưởng Content: {str(exc)[:180]}")
 
     result = {
         "summary": str(parsed.get("summary") or raw_reply[:500]).strip(),
