@@ -1148,6 +1148,26 @@ export const lookupDealPhone = async (sdt: string, excludeId?: string, opts?: Re
   return res.data;
 };
 
+export interface DealInvoiceInfoResponse {
+  ok: boolean;
+  deal_uid: string;
+  email: string;
+  deal_win_invoice_raw: string;
+  deal_win_invoice_fields: { label: string; value: string }[];
+  chat_invoice_snippets: { page_name: string; line: string }[];
+  inferred_invoice_type: string;
+  inferred_payment_method: string;
+  suggested_note: string;
+}
+
+export const fetchDealInvoiceInfo = async (dealUid: string): Promise<DealInvoiceInfoResponse> => {
+  const res = await apiClient.get<DealInvoiceInfoResponse>('/deal-entry/invoice-info', {
+    params: { deal_uid: dealUid },
+    skipCache: true,
+  } as any);
+  return res.data;
+};
+
 export const saveSalesDeal = async (payload: Partial<SalesDealRecord> & { actor?: string }) => {
   const res = await apiClient.post('/deal-entry/deals', payload, { params: { compact: true } });
   return res.data;

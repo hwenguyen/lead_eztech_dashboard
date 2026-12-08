@@ -12,12 +12,14 @@ Nối trực tiếp từ bảng `deal_wins` (DB Deal Win có sẵn) sang `sales_
 """
 
 import os
+import html
 import json
 import re
 import time
 import uuid
 import logging
 import threading
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any, Set, Tuple, Union
 
@@ -27,10 +29,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc, asc, func, or_, exists
 
 from database.db import get_db
-from database.models import SalesDeal, DealAuditLog, AppConfig, DealWin, DimLead, FactLeadActivity, AppUser
+from database.models import SalesDeal, DealAuditLog, AppConfig, DealWin, DimLead, FactLeadActivity, RawConversation, AppUser
 from database.schema import ensure_schema
 from backend.auth import get_current_user
 from backend.rbac_config import get_module_scope, employee_matches_field
+from backend.ai_rag import _format_chat_messages_for_context
 from database.deal_sync import (
     DEFAULT_SOURCE_PAGE,
     _resolve_lead_items,
@@ -1627,6 +1630,183 @@ def lookup_phone(
         "noTuNgay": since,
         "previousDeals": previous_deals,
         "pancake": pancake_info,
+    }
+
+
+def _norm_inv_text(val: Any) -> str:
+    txt = str(val or "").strip().lower().replace("đ", "d")
+    txt = "".join(c for c in unicodedata.normalize("NFD", txt) if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+_INVOICE_KEY_KEYWORDS = (
+    "hoa don",
+    "hoadon",
+    "invoice",
+    "xuat hd",
+    "thong tin xuat",
+    "mst",
+    "ma so thue",
+    "ten cong ty",
+    "cong ty",
+    "ten don vi",
+    "don vi",
+    "dia chi xuat",
+    "dia chi cong ty",
+)
+
+_CHAT_INVOICE_KEYWORDS = (
+    "hoa don",
+    "xuat hd",
+    "xuat hoa",
+    "mst",
+    "ma so thue",
+    "cong ty",
+    "tnhh",
+    "co phan",
+    "cty",
+    "gmail",
+    "email",
+    "stk",
+    "chuyen khoan",
+    "tk cong ty",
+    "tai khoan cong ty",
+    "bill",
+)
+
+
+@router.get("/invoice-info")
+def get_deal_invoice_info(
+    deal_uid: str = Query(..., min_length=1),
+    current_user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Lấy thông tin xuất hoá đơn từ cột form Deal Win (raw_data) và tin nhắn Pancake của khách."""
+    row = (
+        db.query(SalesDeal)
+        .filter(_active_sales_filter(), SalesDeal.deal_uid == deal_uid.strip())
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi học viên.")
+    if not _row_belongs_to_user(row, current_user):
+        raise HTTPException(status_code=403, detail="Bạn không có quyền xem thông tin xuất hoá đơn của học viên này.")
+
+    phone = clean_phone(row.sdt or "")
+
+    # 1. Lấy raw_data của DealWin tương ứng (chỉ query 1 dòng)
+    dw: Optional[DealWin] = None
+    if row.deal_win_id:
+        dw = db.query(DealWin).filter(DealWin.id == row.deal_win_id).first()
+    if not dw and phone:
+        dw = (
+            db.query(DealWin)
+            .filter(DealWin.phone_number == phone)
+            .order_by(desc(DealWin.id))
+            .first()
+        )
+
+    deal_win_invoice_fields: List[Dict[str, str]] = []
+    if dw and isinstance(dw.raw_data, dict):
+        for raw_k, raw_v in dw.raw_data.items():
+            if raw_v is None:
+                continue
+            val_str = str(raw_v).strip()
+            if not val_str:
+                continue
+            k_norm = _norm_inv_text(raw_k)
+            if any(kw in k_norm for kw in _INVOICE_KEY_KEYWORDS):
+                deal_win_invoice_fields.append({"label": str(raw_k).strip(), "value": val_str})
+
+    deal_win_invoice_raw = "\n".join(
+        f"{it['label']}: {it['value']}" if len(deal_win_invoice_fields) > 1 else it["value"]
+        for it in deal_win_invoice_fields
+    )
+    email_val = (row.email or (dw.email if dw else "") or "").strip()
+
+    # 2. Quét tin nhắn khách hàng từ RawConversation (tối đa 3 hội thoại khớp SĐT, chỉ lấy payload['messages'])
+    chat_invoice_snippets: List[Dict[str, str]] = []
+    if phone:
+        conv_pairs = (
+            db.query(FactLeadActivity.conversation_id, DimLead.page_id, DimLead.name)
+            .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+            .filter(DimLead.phone_number == phone, ~FactLeadActivity.conversation_id.like("pzl_g_%"))
+            .order_by(desc(FactLeadActivity.contacted_at), desc(FactLeadActivity.id))
+            .limit(3)
+            .all()
+        )
+        cids = [c[0] for c in conv_pairs if c[0]]
+        if cids:
+            raw_msgs_rows = (
+                db.query(RawConversation.pancake_id, RawConversation.payload["messages"])
+                .filter(RawConversation.pancake_id.in_(cids))
+                .all()
+            )
+            msgs_map = {cid: m for cid, m in raw_msgs_rows}
+            for cid, page_id, _ in conv_pairs:
+                raw_msgs = msgs_map.get(cid)
+                if not raw_msgs:
+                    continue
+                formatted_lines, _ = _format_chat_messages_for_context(
+                    raw_msgs, max_chars=8000, max_head=15, max_tail=35
+                )
+                pname = resolve_canonical_page_name(page_id) or page_id or ""
+                for ln in formatted_lines:
+                    norm_ln = _norm_inv_text(ln)
+                    has_kw = any(kw in norm_ln for kw in _CHAT_INVOICE_KEYWORDS)
+                    has_mst = bool(re.search(r"\b\d{10}(?:-\d{3})?\b", ln))
+                    has_email = bool(re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", ln))
+                    if has_kw or has_mst or has_email:
+                        chat_invoice_snippets.append({
+                            "page_name": pname,
+                            "line": ln,
+                        })
+                if len(chat_invoice_snippets) >= 12:
+                    break
+
+    chat_invoice_snippets = chat_invoice_snippets[-8:]
+
+    # 3. Suy đoán loại hoá đơn & hình thức thu tiền cho form GAS
+    combined_norm = _norm_inv_text(
+        " ".join(
+            [deal_win_invoice_raw, row.note or "", *(s["line"] for s in chat_invoice_snippets)]
+        )
+    )
+    has_company_signal = bool(
+        re.search(r"\b\d{10}(?:-\d{3})?\b", combined_norm)
+        or any(k in combined_norm for k in ("cong ty", "tnhh", "co phan", "mst", "ma so thue", "cho cong ty", "cty"))
+    )
+    has_personal_signal = any(k in combined_norm for k in ("ca nhan", "cho ca nhan", "xuat ca nhan"))
+    inferred_invoice_type = ""
+    if has_company_signal and not (has_personal_signal and "mst" not in combined_norm):
+        inferred_invoice_type = "Xuất HĐ cho công ty"
+    elif has_personal_signal or deal_win_invoice_raw:
+        inferred_invoice_type = "Xuất HĐ cho cá nhân"
+
+    inferred_payment_method = ""
+    if any(k in combined_norm for k in ("tk cong ty", "tai khoan cong ty", "vpbank", "acb", "vietcombank", "bidv", "techcombank", "chuyen khoan", "ft2")):
+        inferred_payment_method = "TK công ty"
+
+    note_parts: List[str] = []
+    if row.lop:
+        note_parts.append(str(row.lop).strip())
+    if deal_win_invoice_raw:
+        note_parts.append(f"TT xuất HĐ: {deal_win_invoice_raw}")
+    if email_val and email_val.lower() not in deal_win_invoice_raw.lower():
+        note_parts.append(f"Email: {email_val}")
+    if row.note and row.note.strip():
+        note_parts.append(row.note.strip())
+
+    return {
+        "ok": True,
+        "deal_uid": row.deal_uid,
+        "email": email_val,
+        "deal_win_invoice_raw": deal_win_invoice_raw,
+        "deal_win_invoice_fields": deal_win_invoice_fields,
+        "chat_invoice_snippets": chat_invoice_snippets,
+        "inferred_invoice_type": inferred_invoice_type,
+        "inferred_payment_method": inferred_payment_method,
+        "suggested_note": " | ".join(note_parts),
     }
 
 

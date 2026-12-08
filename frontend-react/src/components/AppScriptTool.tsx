@@ -15,10 +15,14 @@ import {
   Trash2,
   Calendar,
   Receipt,
+  Check,
+  Loader2,
+  MessageSquare,
 } from 'lucide-react';
 import {
   fetchDealEntryInit,
   lookupDealPhone,
+  fetchDealInvoiceInfo,
   saveSalesDeal,
   deleteSalesDeal,
   batchDeleteSalesDeals,
@@ -35,6 +39,7 @@ import {
   type DebtSummaryData,
   type DealEntryLists,
   type PhoneLookupResponse,
+  type DealInvoiceInfoResponse,
   type DealAuditLogItem,
   type DealSheetSyncConfig,
 } from '../services/api';
@@ -257,6 +262,15 @@ export function AppScriptTool() {
   const [savingSheetCfg, setSavingSheetCfg] = useState(false);
   const [pushingSheet, setPushingSheet] = useState(false);
   const [sheetFeedback, setSheetFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Modal Xuất Hoá Đơn (Copy từng ô theo form GAS + lấy TT xuất HĐ từ Deal Win & Tin nhắn)
+  const [invoiceDeal, setInvoiceDeal] = useState<SalesDealRecord | null>(null);
+  const [invoiceInfo, setInvoiceInfo] = useState<DealInvoiceInfoResponse | null>(null);
+  const [invoiceLoading, setInvoiceLoading] = useState(false);
+  const [invoiceError, setInvoiceError] = useState<string | null>(null);
+  const [invoiceNoteDraft, setInvoiceNoteDraft] = useState('');
+  const [copiedInvKey, setCopiedInvKey] = useState<string | null>(null);
+  const invoiceCopyTimerRef = useRef<number | null>(null);
 
   const handleSaveSheetCfg = async () => {
     setSavingSheetCfg(true);
@@ -1043,25 +1057,45 @@ export function AppScriptTool() {
   };
 
   const handleOpenInvoiceWithCopy = async (d: SalesDealRecord) => {
-    const lines = [
-      `Họ và tên: ${d.hoTen || ''}`,
-      `Số điện thoại: ${d.sdt || ''}`,
-      `Email: ${d.email || ''}`,
-      `Chương trình: ${d.chuongTrinh || ''}`,
-      `Lớp học: ${d.lop || ''}`,
-      `Ngày thu: ${fmtDateVi(d.ngayThu)}`,
-      `Số tiền đã thu: ${fmtMoney(d.daThu)} VNĐ`,
-      `Tổng học phí: ${fmtMoney(d.tongTien)} VNĐ`,
-      ...(d.conNo > 0 ? [`Còn nợ: ${fmtMoney(d.conNo)} VNĐ`] : []),
-      `NV chăm sóc: ${d.nvCS || ''}`,
-      ...(d.note ? [`Ghi chú: ${d.note}`] : []),
-    ];
-    const ok = await copyToClipboard(lines.join('\n'));
-    window.open(INVOICE_SCRIPT_URL, '_blank', 'noopener,noreferrer');
+    setInvoiceDeal(d);
+    setInvoiceInfo(null);
+    setInvoiceError(null);
+    setCopiedInvKey(null);
+    const baseNoteParts = [
+      d.lop?.length ? d.lop.join(', ') : '',
+      d.email ? `Email: ${d.email}` : '',
+      d.note || '',
+    ].filter(Boolean);
+    setInvoiceNoteDraft(baseNoteParts.join(' | '));
+    setInvoiceLoading(true);
+    try {
+      const info = await fetchDealInvoiceInfo(d.id);
+      setInvoiceInfo(info);
+      if (info.suggested_note) {
+        setInvoiceNoteDraft(info.suggested_note);
+      }
+    } catch (err: any) {
+      setInvoiceError(err?.response?.data?.detail || 'Không thể tải thêm thông tin từ Deal Win / tin nhắn.');
+    } finally {
+      setInvoiceLoading(false);
+    }
+  };
+
+  const handleCopyInvoiceField = async (fieldKey: string, val: string, label: string) => {
+    const cleanVal = (val || '').trim();
+    if (!cleanVal) {
+      showAppToast(`Ô "${label}" hiện đang trống.`, 'info');
+      return;
+    }
+    const ok = await copyToClipboard(cleanVal);
     if (ok) {
-      showAppToast(`Đã copy thông tin xuất HĐ "${d.hoTen}" (${d.sdt}) & mở trang Xuất hoá đơn!`, 'success');
+      setCopiedInvKey(fieldKey);
+      if (invoiceCopyTimerRef.current) window.clearTimeout(invoiceCopyTimerRef.current);
+      invoiceCopyTimerRef.current = window.setTimeout(() => {
+        setCopiedInvKey((prev) => (prev === fieldKey ? null : prev));
+      }, 1500);
     } else {
-      showAppToast('Đã mở trang Xuất hoá đơn (trình duyệt chặn copy tự động).', 'info');
+      showAppToast('Không thể sao chép vào Clipboard.', 'error');
     }
   };
 
@@ -3085,6 +3119,299 @@ export function AppScriptTool() {
             </button>
           </div>
         </div>
+      </AccessibleModal>
+
+      {/* Modal Xuất Hoá Đơn (Copy từng ô theo đúng form Thêm deal mới của GAS) */}
+      <AccessibleModal
+        isOpen={Boolean(invoiceDeal)}
+        onClose={() => setInvoiceDeal(null)}
+        labelledBy="invoice-prefill-modal-heading"
+        contentClassName="bg-white rounded-2xl border border-slate-200 shadow-card-hover w-full max-w-2xl p-5 space-y-4 max-h-[92vh] overflow-y-auto custom-scrollbar"
+      >
+        {invoiceDeal && (() => {
+          const amountNeed = String(invoiceDeal.daThu || invoiceDeal.tongTien || 0);
+          const amountPaid = String(invoiceDeal.daThu || 0);
+          const dateStr = fmtDateVi(invoiceDeal.ngayThu);
+          const gasFields: {
+            key: string;
+            label: string;
+            value: string;
+            display?: string;
+            hint?: string;
+          }[] = [
+            { key: 'ngayCK', label: 'Ngày chuyển tiền', value: dateStr === '—' ? '' : dateStr },
+            {
+              key: 'hinhThuc',
+              label: 'Hình thức thu tiền (gợi ý)',
+              value: invoiceInfo?.inferred_payment_method || 'TK công ty',
+            },
+            { key: 'hoTen', label: 'Họ và tên khách', value: invoiceDeal.hoTen || '' },
+            { key: 'sdt', label: 'Số điện thoại', value: invoiceDeal.sdt || '' },
+            { key: 'nvCS', label: 'Nhân viên chăm sóc', value: invoiceDeal.nvCS || '' },
+            {
+              key: 'loaiHD',
+              label: 'Loại hóa đơn (gợi ý)',
+              value: invoiceInfo?.inferred_invoice_type || 'Xuất HĐ cho cá nhân',
+            },
+            {
+              key: 'soTienCanXuat',
+              label: 'Số tiền cần xuất (VND)',
+              value: amountNeed,
+              display: `${fmtMoney(Number(amountNeed))} đ (copy: ${amountNeed})`,
+            },
+            {
+              key: 'soTienDaChuyen',
+              label: 'Số tiền đã chuyển (VND)',
+              value: amountPaid,
+              display: `${fmtMoney(Number(amountPaid))} đ (copy: ${amountPaid})`,
+            },
+          ];
+
+          return (
+            <>
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10.5px] font-semibold">
+                      <Receipt className="w-3 h-3" />
+                      Xuất Hoá Đơn (Form GAS)
+                    </span>
+                    {invoiceDeal.lop?.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-eztech-light text-eztech text-[10.5px] font-semibold">
+                        {invoiceDeal.lop.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  <h4 id="invoice-prefill-modal-heading" className="text-sm font-bold text-navy truncate">
+                    {invoiceDeal.hoTen} • {invoiceDeal.sdt}
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Bấm <b>Copy</b> ở từng ô để dán nhanh vào form <b>+ Thêm deal</b> trên trang GAS.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceDeal(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-navy hover:bg-slate-100 cursor-pointer shrink-0"
+                  aria-label="Đóng"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Nguồn thông tin xuất hóa đơn tự bóc từ Deal Win & Tin nhắn khách */}
+              <div className="rounded-xl border border-amber-200/80 bg-amber-50/45 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-navy flex items-center gap-1.5">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600" />
+                    Thông tin xuất HĐ từ Form Deal Win &amp; Tin nhắn
+                  </span>
+                  {invoiceLoading && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-eztech font-medium">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      Đang quét dữ liệu...
+                    </span>
+                  )}
+                </div>
+
+                {invoiceError && (
+                  <p className="text-[11px] text-rose-600">{invoiceError}</p>
+                )}
+
+                {!invoiceLoading && invoiceInfo && (
+                  <div className="space-y-2">
+                    {/* Cột Form Deal Win */}
+                    {invoiceInfo.deal_win_invoice_fields.length > 0 ? (
+                      <div className="bg-white rounded-lg border border-amber-200/70 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-amber-800">
+                            Từ Form Deal Win:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyInvoiceField(
+                                'dw_raw',
+                                invoiceInfo.deal_win_invoice_raw,
+                                'Thông tin xuất HĐ (Deal Win)'
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold border cursor-pointer ${
+                              copiedInvKey === 'dw_raw'
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                            }`}
+                          >
+                            {copiedInvKey === 'dw_raw' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedInvKey === 'dw_raw' ? 'Đã copy' : 'Copy'}</span>
+                          </button>
+                        </div>
+                        <div className="space-y-1 text-xs text-navy">
+                          {invoiceInfo.deal_win_invoice_fields.map((f, idx) => (
+                            <div key={idx} className="whitespace-pre-wrap break-words">
+                              <span className="text-slate-500">{f.label}: </span>
+                              <span className="font-medium">{f.value}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-500 bg-white/70 rounded-lg px-2.5 py-1.5 border border-slate-200/70">
+                        Form Deal Win chưa có cột thông tin xuất hóa đơn.
+                        {invoiceInfo.email ? ` (Email: ${invoiceInfo.email})` : ''}
+                      </div>
+                    )}
+
+                    {/* Tin nhắn khách có nhắc MST / Hóa đơn / Gmail */}
+                    {invoiceInfo.chat_invoice_snippets.length > 0 ? (
+                      <div className="bg-white rounded-lg border border-slate-200 p-2.5 space-y-1.5">
+                        <span className="text-[11px] font-semibold text-eztech flex items-center gap-1">
+                          <MessageSquare className="w-3 h-3" />
+                          Tin nhắn khách nhắc MST / Hóa đơn / Email / CK ({invoiceInfo.chat_invoice_snippets.length}):
+                        </span>
+                        <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar">
+                          {invoiceInfo.chat_invoice_snippets.map((sn, idx) => (
+                            <div
+                              key={idx}
+                              className="flex items-start justify-between gap-2 text-[11px] bg-slate-50 rounded-md px-2 py-1.5 border border-slate-200/70"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-semibold text-slate-500 mr-1.5">[{sn.page_name}]</span>
+                                <span className="text-navy break-words">{sn.line}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyInvoiceField(`chat_${idx}`, sn.line, 'Tin nhắn')}
+                                className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                                  copiedInvKey === `chat_${idx}`
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {copiedInvKey === `chat_${idx}` ? '✓' : 'Copy'}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-500 bg-white/70 rounded-lg px-2.5 py-1.5 border border-slate-200/70">
+                        Chưa thấy tin nhắn nào nhắc MST / hóa đơn / chuyển khoản cho SĐT này.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Danh sách từng ô chuẩn theo form GAS */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {gasFields.map((field) => {
+                  const isDone = copiedInvKey === field.key;
+                  return (
+                    <div
+                      key={field.key}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[10.5px] font-semibold text-slate-500">{field.label}</div>
+                        <div className="text-xs font-semibold text-navy truncate" title={field.value}>
+                          {field.display || field.value || '—'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!field.value}
+                        onClick={() => handleCopyInvoiceField(field.key, field.value, field.label)}
+                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer disabled:opacity-40 ${
+                          isDone
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-navy border-slate-300 hover:bg-eztech-light hover:text-eztech hover:border-eztech'
+                        }`}
+                      >
+                        {isDone ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{isDone ? 'Đã copy' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Note sao kê chuyển khoản / lưu ý đặc biệt */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="invoice-note-draft" className="text-xs font-semibold text-navy">
+                    Note sao kê chuyển khoản / lưu ý đặc biệt
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyInvoiceField('note', invoiceNoteDraft, 'Note sao kê')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                      copiedInvKey === 'note'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-navy border-slate-300 hover:bg-eztech-light hover:text-eztech'
+                    }`}
+                  >
+                    {copiedInvKey === 'note' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedInvKey === 'note' ? 'Đã copy Note' : 'Copy Note'}</span>
+                  </button>
+                </div>
+                <textarea
+                  id="invoice-note-draft"
+                  rows={3}
+                  value={invoiceNoteDraft}
+                  onChange={(e) => setInvoiceNoteDraft(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setInvoiceDeal(null)}
+                  className="px-3.5 py-2 text-xs font-semibold border border-slate-200 text-slate-600 hover:bg-slate-50 rounded-xl cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summaryText = [
+                        `Ngày chuyển tiền: ${dateStr}`,
+                        `Hình thức thu tiền: ${invoiceInfo?.inferred_payment_method || 'TK công ty'}`,
+                        `Họ và tên khách: ${invoiceDeal.hoTen}`,
+                        `Số điện thoại: ${invoiceDeal.sdt}`,
+                        `Nhân viên chăm sóc: ${invoiceDeal.nvCS}`,
+                        `Loại hóa đơn: ${invoiceInfo?.inferred_invoice_type || 'Xuất HĐ cho cá nhân'}`,
+                        `Số tiền cần xuất: ${amountNeed}`,
+                        `Số tiền đã chuyển: ${amountPaid}`,
+                        `Note: ${invoiceNoteDraft}`,
+                      ].join('\n');
+                      void handleCopyInvoiceField('all', summaryText, 'Toàn bộ thông tin');
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                      copiedInvKey === 'all'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-navy border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {copiedInvKey === 'all' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedInvKey === 'all' ? 'Đã copy tất cả' : 'Copy toàn bộ'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.open(INVOICE_SCRIPT_URL, '_blank', 'noopener,noreferrer')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white shadow-sm cursor-pointer"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>Mở trang Xuất Hoá Đơn (GAS)</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </>
+          );
+        })()}
       </AccessibleModal>
     </div>
   );
