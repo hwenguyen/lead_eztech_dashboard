@@ -12,6 +12,7 @@ import {
   AlertCircle,
   Loader2,
   ArrowRight,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   sendCopilotChat,
@@ -19,9 +20,13 @@ import {
   clearClientApiCache,
   lookupCopilotConversations,
   fetchMessageTemplates,
+  suggestCopilotReply,
+  getTemplateImageUrl,
   type CopilotProposedAction,
   type CopilotConversationOption,
+  type CopilotReplySuggestion,
   type MessageTemplateItem,
+  type TemplateImageMeta,
 } from '../services/api';
 import {
   applyPronounAndVars,
@@ -130,7 +135,12 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
   const [selectedTplId, setSelectedTplId] = useState('');
   const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Chị');
   const [sendMessage, setSendMessage] = useState('');
+  const [sendImages, setSendImages] = useState<TemplateImageMeta[]>([]);
   const [sendingDirect, setSendingDirect] = useState(false);
+  const [aiSuggestLoading, setAiSuggestLoading] = useState(false);
+  const [aiInstruction, setAiInstruction] = useState('');
+  const [aiContextSummary, setAiContextSummary] = useState('');
+  const [aiSuggestions, setAiSuggestions] = useState<CopilotReplySuggestion[]>([]);
 
   const handleCopy = async (text: string, id: string) => {
     try {
@@ -174,6 +184,7 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
         mode?: 'chat' | 'send';
         templateId?: string;
         rawContent?: string;
+        templateImages?: TemplateImageMeta[];
       }>).detail;
       if (!detail) return;
       setIsOpen(true);
@@ -181,6 +192,7 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
         setPanelMode('send');
         if (detail.templateId) setSelectedTplId(detail.templateId);
         if (detail.message) setSendMessage(detail.message);
+        if (Array.isArray(detail.templateImages)) setSendImages(detail.templateImages);
         return;
       }
       if (detail.message) {
@@ -218,6 +230,8 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
       setSelectedConvId(res.conversations?.[0]?.conversation_id || '');
       setLookupStudentName(res.student_name || '');
       setLookupLop(res.lop || '');
+      setAiContextSummary('');
+      setAiSuggestions([]);
       setLookupError(res.error || (res.conversations?.length ? '' : 'Chưa tìm thấy hội thoại Pancake của SĐT này.'));
     } catch (err: any) {
       setLookupError(err?.response?.data?.detail || 'Không thể tra cứu SĐT lúc này.');
@@ -226,16 +240,46 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
     }
   };
 
-  const applySelectedTemplate = (tplId: string, pronoun: CustomerPronoun, cusName: string) => {
+  const applySelectedTemplate = (tplId: string, pronoun: CustomerPronoun, cusName: string, updateImages = true) => {
     const picked = sendTemplates.find((t) => t.id === tplId);
     if (!picked) return;
     setSendMessage(applyPronounAndVars(picked.content, pronoun, cusName));
+    if (updateImages) {
+      setSendImages(picked.images || []);
+    }
+  };
+
+  const handleAiSuggestReply = async () => {
+    const chosenConv = convOptions.find((c) => c.conversation_id === selectedConvId);
+    if (!chosenConv || aiSuggestLoading) return;
+    setAiSuggestLoading(true);
+    setAiContextSummary('');
+    setAiSuggestions([]);
+    try {
+      const res = await suggestCopilotReply({
+        conversation_id: chosenConv.conversation_id,
+        sdt: chosenConv.phone || sendPhone.trim() || undefined,
+        page_id: chosenConv.page_id,
+        customer_name: lookupStudentName || chosenConv.customer_name || undefined,
+        pronoun: sendPronoun,
+        instruction: aiInstruction.trim() || undefined,
+      });
+      setAiContextSummary(res.context_summary || '');
+      setAiSuggestions(res.suggestions || []);
+      if (!res.suggestions?.length) {
+        showAppToast('AI chưa tạo được gợi ý phù hợp, bạn thử nhập thêm hướng dẫn nhé.', 'info');
+      }
+    } catch (err: any) {
+      showAppToast(err?.response?.data?.detail || 'Không thể lấy gợi ý trả lời từ AI.', 'error');
+    } finally {
+      setAiSuggestLoading(false);
+    }
   };
 
   const handleDirectSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const chosenConv = convOptions.find((c) => c.conversation_id === selectedConvId);
-    if (!chosenConv || !sendMessage.trim() || sendingDirect) return;
+    if (!chosenConv || (!sendMessage.trim() && sendImages.length === 0) || sendingDirect) return;
     setSendingDirect(true);
     try {
       const res = await executeCopilotAction({
@@ -245,11 +289,14 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
           page_id: chosenConv.page_id,
           sdt: chosenConv.phone || sendPhone.trim(),
           message: sendMessage.trim(),
+          image_ids: sendImages.map((img) => img.id),
         },
       });
-      clearClientApiCache();
+      clearClientApiCache('/leads/remind');
       showAppToast(res.message || 'Đã gửi tin nhắn qua Pancake!', 'success');
       setSendMessage('');
+      setSendImages([]);
+      setSelectedTplId('');
     } catch (err: any) {
       showAppToast(err?.response?.data?.detail || 'Không thể gửi tin nhắn.', 'error');
     } finally {
@@ -575,7 +622,7 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                         type="button"
                         onClick={() => {
                           setSendPronoun(p);
-                          if (selectedTplId) applySelectedTemplate(selectedTplId, p, lookupStudentName);
+                          if (selectedTplId) applySelectedTemplate(selectedTplId, p, lookupStudentName, false);
                         }}
                         className={`px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
                           sendPronoun === p ? 'gradient-brand text-white' : 'text-slate-600 hover:text-navy'
@@ -592,30 +639,128 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                   onChange={(e) => {
                     const id = e.target.value;
                     setSelectedTplId(id);
-                    if (id) applySelectedTemplate(id, sendPronoun, lookupStudentName);
+                    if (id) {
+                      applySelectedTemplate(id, sendPronoun, lookupStudentName, true);
+                    } else {
+                      setSendImages([]);
+                    }
                   }}
                   className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
                 >
                   <option value="">-- Chọn từ Kho tin nhắn mẫu (tuỳ chọn) --</option>
                   {sendTemplates.map((t) => (
                     <option key={t.id} value={t.id}>
-                      [{t.category}] {t.title}
+                      [{t.category}] {t.title}{t.images && t.images.length > 0 ? ` (${t.images.length} ảnh)` : ''}
                     </option>
                   ))}
                 </select>
+
+                {/* AI gợi ý trả lời theo ngữ cảnh chat + RAG */}
+                {selectedConvId && (
+                  <div className="p-2 rounded-xl bg-eztech-light/50 border border-eztech-border/80 space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={aiInstruction}
+                        onChange={(e) => setAiInstruction(e.target.value)}
+                        placeholder="Hướng rep (vd: báo giá, chốt học thử...)"
+                        className="flex-1 min-w-0 px-2.5 py-1 text-[11px] bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-eztech text-navy"
+                      />
+                      <button
+                        type="button"
+                        disabled={aiSuggestLoading}
+                        onClick={handleAiSuggestReply}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg gradient-brand text-white text-[11px] font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {aiSuggestLoading ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3 text-gold-400" />
+                        )}
+                        <span>{aiSuggestLoading ? 'Đang đọc chat...' : 'AI gợi ý'}</span>
+                      </button>
+                    </div>
+                    {aiContextSummary && (
+                      <p className="text-[11px] text-navy bg-white/80 rounded-lg px-2 py-1 border border-eztech-border/50">
+                        <span className="font-semibold text-eztech">Ngữ cảnh: </span>
+                        {aiContextSummary}
+                      </p>
+                    )}
+                    {aiSuggestions.length > 0 && (
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto custom-scrollbar">
+                        {aiSuggestions.map((sug, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              setSendMessage(sug.reply);
+                              if (sug.template_id) {
+                                const matched = sendTemplates.find((t) => t.id === sug.template_id);
+                                if (matched) {
+                                  setSelectedTplId(matched.id);
+                                  if (matched.images && matched.images.length > 0) {
+                                    setSendImages(matched.images);
+                                  }
+                                }
+                              }
+                            }}
+                            className="w-full text-left p-2 rounded-lg bg-white hover:bg-eztech-light border border-slate-200 hover:border-eztech transition-colors cursor-pointer space-y-0.5"
+                          >
+                            <div className="text-[10.5px] font-bold text-eztech">{sug.label}</div>
+                            <div className="text-[11px] text-slate-600 line-clamp-2">{sug.reply}</div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <textarea
                   rows={5}
-                  required
+                  required={sendImages.length === 0}
                   value={sendMessage}
                   onChange={(e) => setSendMessage(e.target.value)}
                   placeholder="Nhập nội dung tin nhắn gửi tới khách..."
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
                 />
+
+                {sendImages.length > 0 && (
+                  <div className="p-2 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10.5px] font-semibold text-navy">
+                      <span className="inline-flex items-center gap-1">
+                        <ImageIcon className="w-3 h-3 text-eztech" />
+                        Ảnh đính kèm từ mẫu ({sendImages.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSendImages([])}
+                        className="text-rose-600 hover:underline cursor-pointer"
+                      >
+                        Bỏ tất cả ảnh
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sendImages.map((img) => (
+                        <div key={img.id} className="relative w-12 h-12 rounded-lg border border-slate-200 overflow-hidden bg-white">
+                          <img src={getTemplateImageUrl(img.id)} alt={img.filename} className="w-full h-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() => setSendImages((prev) => prev.filter((x) => x.id !== img.id))}
+                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-slate-900/75 text-white flex items-center justify-center hover:bg-rose-600 cursor-pointer"
+                            aria-label="Gỡ ảnh"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <button
                 type="submit"
-                disabled={sendingDirect || !selectedConvId || !sendMessage.trim()}
+                disabled={sendingDirect || !selectedConvId || (!sendMessage.trim() && sendImages.length === 0)}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl gradient-brand text-white text-xs font-semibold shadow-sm hover:opacity-95 disabled:opacity-45 cursor-pointer"
               >
                 {sendingDirect ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}

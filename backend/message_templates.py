@@ -1,8 +1,11 @@
+import base64
 import json
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -14,6 +17,10 @@ from database.models import AppConfig, AppUser, get_vn_now
 router = APIRouter(prefix="/api/templates", tags=["Message Templates"])
 
 MESSAGE_TEMPLATES_CONFIG_KEY = "MESSAGE_TEMPLATES_JSON"
+TEMPLATE_IMAGE_KEY_PREFIX = "TPL_IMG:"
+MAX_TEMPLATE_IMAGES = 5
+MAX_TEMPLATE_IMAGE_BYTES = 5 * 1024 * 1024
+ALLOWED_TEMPLATE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 
 TEMPLATE_CATEGORIES: List[str] = [
     "Tư vấn / Khai thác",
@@ -225,11 +232,118 @@ DEFAULT_MESSAGE_TEMPLATES: List[Dict[str, Any]] = [
 DEFAULT_TEMPLATE_IDS = {t["id"] for t in DEFAULT_MESSAGE_TEMPLATES}
 
 
+class TemplateImageMetaPayload(BaseModel):
+    id: str = Field(..., min_length=1, max_length=80)
+    filename: str = Field(default="image.jpg", max_length=180)
+    content_type: str = Field(default="image/jpeg", max_length=80)
+    size_bytes: int = Field(default=0, ge=0)
+
+
+class TemplateImageUploadPayload(BaseModel):
+    filename: str = Field(default="image.jpg", max_length=180)
+    content_type: str = Field(default="image/jpeg", max_length=80)
+    data_base64: str = Field(..., min_length=1)
+
+
 class MessageTemplateUpsertPayload(BaseModel):
     id: Optional[str] = None
     title: str = Field(..., min_length=1, max_length=160)
     category: str = Field(default="Tư vấn / Khai thác", max_length=80)
     content: str = Field(..., min_length=1, max_length=4000)
+    images: List[TemplateImageMetaPayload] = Field(default_factory=list)
+
+
+def _normalize_image_meta_list(raw_images: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw_images, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for img in raw_images[:MAX_TEMPLATE_IMAGES]:
+        if isinstance(img, TemplateImageMetaPayload):
+            iid = img.id.strip()
+            fname = img.filename.strip() or "image.jpg"
+            ctype = img.content_type.strip().lower() or "image/jpeg"
+            sz = int(img.size_bytes or 0)
+        elif isinstance(img, dict):
+            iid = str(img.get("id") or "").strip()
+            fname = str(img.get("filename") or "image.jpg").strip()
+            ctype = str(img.get("content_type") or "image/jpeg").strip().lower()
+            sz = int(img.get("size_bytes") or 0)
+        else:
+            continue
+        if not iid or iid in seen or not re.match(r"^tplimg_[a-f0-9]{8,32}$", iid):
+            continue
+        seen.add(iid)
+        out.append({"id": iid, "filename": fname, "content_type": ctype, "size_bytes": sz})
+    return out
+
+
+def _cleanup_removed_template_images(
+    db: Session,
+    candidate_ids: List[str],
+    remaining_templates: List[Dict[str, Any]],
+) -> None:
+    if not candidate_ids:
+        return
+    still_used = {
+        str(img.get("id") or "").strip()
+        for t in remaining_templates
+        for img in (t.get("images") or [])
+        if isinstance(img, dict)
+    }
+    orphan_keys = [f"{TEMPLATE_IMAGE_KEY_PREFIX}{iid}" for iid in candidate_ids if iid and iid not in still_used]
+    if orphan_keys:
+        db.query(AppConfig).filter(AppConfig.config_key.in_(orphan_keys)).delete(synchronize_session=False)
+        db.commit()
+
+
+def load_template_images_for_send(
+    db: Session,
+    template_id: Optional[str] = None,
+    image_ids: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Nạp dữ liệu ảnh gốc (base64) từ AppConfig theo danh sách image_ids hoặc template_id để gửi qua Pancake."""
+    ordered_ids: List[str] = []
+    if image_ids:
+        for iid in image_ids[:MAX_TEMPLATE_IMAGES]:
+            clean = str(iid or "").strip()
+            if clean and re.match(r"^tplimg_[a-f0-9]{8,32}$", clean) and clean not in ordered_ids:
+                ordered_ids.append(clean)
+    elif template_id:
+        tpl_id = template_id.strip()
+        tpl = next((t for t in _read_templates_raw(db) if t.get("id") == tpl_id), None)
+        if tpl:
+            for img in (tpl.get("images") or [])[:MAX_TEMPLATE_IMAGES]:
+                clean = str(img.get("id") or "").strip() if isinstance(img, dict) else ""
+                if clean and clean not in ordered_ids:
+                    ordered_ids.append(clean)
+
+    if not ordered_ids:
+        return []
+
+    keys = [f"{TEMPLATE_IMAGE_KEY_PREFIX}{iid}" for iid in ordered_ids]
+    rows = db.query(AppConfig).filter(AppConfig.config_key.in_(keys)).all()
+    by_key = {r.config_key: r.config_value for r in rows if r.config_value}
+
+    result: List[Dict[str, Any]] = []
+    for iid in ordered_ids:
+        raw_val = by_key.get(f"{TEMPLATE_IMAGE_KEY_PREFIX}{iid}")
+        if not raw_val:
+            continue
+        try:
+            parsed = json.loads(raw_val)
+            b64 = str(parsed.get("data_base64") or "").strip()
+            if not b64:
+                continue
+            result.append({
+                "id": iid,
+                "filename": str(parsed.get("filename") or f"{iid}.jpg"),
+                "content_type": str(parsed.get("content_type") or "image/jpeg"),
+                "data_base64": b64,
+            })
+        except Exception:
+            continue
+    return result
 
 
 def _read_store(db: Session) -> tuple[List[Dict[str, Any]], List[str]]:
@@ -324,12 +438,107 @@ def list_message_templates(
     }
 
 
+@router.post("/images")
+def upload_template_image(
+    payload: TemplateImageUploadPayload,
+    current_user: AppUser = Depends(require_tab_access("message_templates")),
+    db: Session = Depends(get_db),
+):
+    """Lưu 1 ảnh đính kèm cho mẫu tin nhắn (lưu tách khỏi JSON danh sách mẫu để tránh tốn Neon Egress)."""
+    ctype = payload.content_type.split(";")[0].strip().lower()
+    if ctype == "image/jpg":
+        ctype = "image/jpeg"
+    if ctype not in ALLOWED_TEMPLATE_IMAGE_MIMES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Định dạng ảnh '{payload.content_type}' không hỗ trợ (chỉ nhận JPG/PNG/GIF/WEBP).",
+        )
+
+    b64_str = payload.data_base64.strip()
+    if "," in b64_str and b64_str.lower().startswith("data:"):
+        b64_str = b64_str.split(",", 1)[1].strip()
+    try:
+        raw_bytes = base64.b64decode(b64_str, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Dữ liệu ảnh base64 không hợp lệ.")
+
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Ảnh rỗng (0 bytes).")
+    if len(raw_bytes) > MAX_TEMPLATE_IMAGE_BYTES:
+        raise HTTPException(status_code=400, detail="Mỗi ảnh chỉ được tối đa 5MB.")
+
+    img_id = f"tplimg_{uuid.uuid4().hex[:16]}"
+    clean_fname = (payload.filename or f"{img_id}.jpg").strip()[:180]
+    actor = (current_user.full_name or current_user.username).strip()
+    record_val = json.dumps(
+        {
+            "filename": clean_fname,
+            "content_type": ctype,
+            "size_bytes": len(raw_bytes),
+            "data_base64": b64_str,
+            "uploaded_by": actor,
+        },
+        ensure_ascii=False,
+    )
+    db.add(
+        AppConfig(
+            config_key=f"{TEMPLATE_IMAGE_KEY_PREFIX}{img_id}",
+            config_value=record_val,
+            updated_at=get_vn_now(),
+        )
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "image": {
+            "id": img_id,
+            "filename": clean_fname,
+            "content_type": ctype,
+            "size_bytes": len(raw_bytes),
+        },
+    }
+
+
+@router.get("/images/{img_id}")
+def get_template_image(
+    img_id: str,
+    db: Session = Depends(get_db),
+):
+    """Phục vụ ảnh mẫu đã lưu kèm Cache-Control immutable để trình duyệt cache vĩnh viễn."""
+    clean_id = img_id.strip()
+    if not re.match(r"^tplimg_[a-f0-9]{8,32}$", clean_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
+
+    cfg = db.query(AppConfig).filter(AppConfig.config_key == f"{TEMPLATE_IMAGE_KEY_PREFIX}{clean_id}").first()
+    if not cfg or not cfg.config_value:
+        raise HTTPException(status_code=404, detail="Ảnh không tồn tại hoặc đã bị xóa.")
+
+    try:
+        parsed = json.loads(cfg.config_value)
+        raw_bytes = base64.b64decode(str(parsed.get("data_base64") or ""), validate=False)
+        ctype = str(parsed.get("content_type") or "image/jpeg")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Không thể đọc dữ liệu ảnh.")
+
+    return Response(
+        content=raw_bytes,
+        media_type=ctype,
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.post("")
 def upsert_message_template(
     payload: MessageTemplateUpsertPayload,
     current_user: AppUser = Depends(require_tab_access("message_templates")),
     db: Session = Depends(get_db),
 ):
+    if len(payload.images) > MAX_TEMPLATE_IMAGES:
+        raise HTTPException(status_code=400, detail=f"Mỗi mẫu chỉ được đính kèm tối đa {MAX_TEMPLATE_IMAGES} ảnh.")
+
     templates = _read_templates_raw(db)
     actor = (current_user.full_name or current_user.username).strip()
     is_admin = get_user_permissions(current_user)["is_admin"]
@@ -341,6 +550,7 @@ def upsert_message_template(
 
     clean_title = payload.title.strip()
     clean_content = payload.content.strip()
+    clean_images = _normalize_image_meta_list(payload.images)
     target_id = (payload.id or "").strip()
 
     if target_id:
@@ -349,12 +559,19 @@ def upsert_message_template(
                 owner_username = (item.get("owner_username") or "").strip()
                 if not is_admin and owner_username and owner_username != current_user.username:
                     raise HTTPException(status_code=403, detail="Bạn chỉ được sửa mẫu do mình tạo.")
+                old_img_ids = [
+                    str(img.get("id") or "").strip()
+                    for img in (item.get("images") or [])
+                    if isinstance(img, dict)
+                ]
                 item["title"] = clean_title
                 item["category"] = cat
                 item["content"] = clean_content
+                item["images"] = clean_images
                 item["updated_at"] = now_str
                 item["updated_by"] = actor
                 _write_templates_raw(db, templates)
+                _cleanup_removed_template_images(db, old_img_ids, templates)
                 return {"ok": True, "template": item, "templates": templates}
         raise HTTPException(status_code=404, detail="Không tìm thấy mẫu tin nhắn cần sửa.")
 
@@ -363,6 +580,7 @@ def upsert_message_template(
         "title": clean_title,
         "category": cat,
         "content": clean_content,
+        "images": clean_images,
         "created_by": actor,
         "owner_username": current_user.username,
         "updated_at": now_str,
@@ -388,10 +606,16 @@ def delete_message_template(
     if not is_admin and owner_username != current_user.username:
         raise HTTPException(status_code=403, detail="Chỉ Admin hoặc người tạo mới được xóa mẫu này.")
 
+    old_img_ids = [
+        str(img.get("id") or "").strip()
+        for img in (found.get("images") or [])
+        if isinstance(img, dict)
+    ]
     remaining = [t for t in templates if t.get("id") != tpl_id]
     if tpl_id in DEFAULT_TEMPLATE_IDS and tpl_id not in dismissed:
         dismissed = [*dismissed, tpl_id]
     _write_store(db, remaining, dismissed)
+    _cleanup_removed_template_images(db, old_img_ids, remaining)
     return {"ok": True, "templates": remaining}
 
 

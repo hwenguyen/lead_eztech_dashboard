@@ -38,7 +38,9 @@ import {
   clearFailedBroadcastLogs,
   clearClientApiCache,
   fetchMessageTemplates,
+  fetchTemplateImageAsBase64,
   type MessageTemplateItem,
+  type TemplateImageMeta,
   type BroadcastOptions,
   type BroadcastRecipientItem,
   type BroadcastCampaignSummary,
@@ -51,7 +53,10 @@ import { getVnTodayStr, toSafeHttpUrl } from '../utils/format';
 import { showAppToast } from '../utils/toast';
 import { AccessibleModal } from './AccessibleModal';
 import { ErrorBanner } from './ErrorBanner';
-import { DRAFT_BROADCAST_TEMPLATE_KEY } from './MessageTemplatesDashboard';
+import {
+  DRAFT_BROADCAST_TEMPLATE_KEY,
+  DRAFT_BROADCAST_IMAGES_KEY,
+} from './MessageTemplatesDashboard';
 
 type AttachedBroadcastImage = BroadcastImageItem & {
   id: string;
@@ -166,13 +171,55 @@ export const BulkMessengerDashboard: React.FC = () => {
   const [campaignSummaries, setCampaignSummaries] = useState<BroadcastCampaignSummary[]>([]);
   const [savedTemplates, setSavedTemplates] = useState<MessageTemplateItem[]>([]);
 
+  const loadSavedTemplateImages = async (imgs: TemplateImageMeta[]) => {
+    if (!imgs || imgs.length === 0) return;
+    try {
+      const converted: AttachedBroadcastImage[] = [];
+      for (const img of imgs.slice(0, MAX_BROADCAST_IMAGES)) {
+        const loaded = await fetchTemplateImageAsBase64(img);
+        converted.push({
+          id: `tpl_${img.id}_${Date.now()}`,
+          filename: loaded.filename,
+          content_type: loaded.content_type,
+          data_base64: loaded.data_base64,
+          sizeBytes: loaded.sizeBytes,
+          previewUrl: loaded.previewUrl,
+        });
+      }
+      if (converted.length > 0) {
+        setAttachedImages(converted);
+        setSendMode((prev) => (prev === 'images_only' ? 'text_then_images' : prev));
+      }
+    } catch (err: any) {
+      showAppToast(err?.message || 'Không thể tải đủ ảnh đính kèm từ mẫu.', 'error');
+    }
+  };
+
   useEffect(() => {
     try {
       const draft = localStorage.getItem(DRAFT_BROADCAST_TEMPLATE_KEY);
+      const rawImgs = localStorage.getItem(DRAFT_BROADCAST_IMAGES_KEY);
+      let draftImgs: TemplateImageMeta[] = [];
+      if (rawImgs) {
+        localStorage.removeItem(DRAFT_BROADCAST_IMAGES_KEY);
+        try {
+          const parsed = JSON.parse(rawImgs);
+          if (Array.isArray(parsed)) draftImgs = parsed;
+        } catch {
+          // ignore
+        }
+      }
       if (draft && draft.trim()) {
         setTemplate(draft);
         localStorage.removeItem(DRAFT_BROADCAST_TEMPLATE_KEY);
-        showAppToast('Đã nạp nội dung từ Kho tin nhắn mẫu.', 'success');
+        if (draftImgs.length > 0) {
+          void loadSavedTemplateImages(draftImgs);
+          showAppToast(`Đã nạp nội dung & ${draftImgs.length} ảnh từ Kho tin nhắn mẫu.`, 'success');
+        } else {
+          showAppToast('Đã nạp nội dung từ Kho tin nhắn mẫu.', 'success');
+        }
+      } else if (draftImgs.length > 0) {
+        void loadSavedTemplateImages(draftImgs);
       }
     } catch {
       // ignore storage errors
@@ -1705,7 +1752,12 @@ export const BulkMessengerDashboard: React.FC = () => {
                           const picked = savedTemplates.find((t) => t.id === e.target.value);
                           if (picked) {
                             setTemplate(picked.content);
-                            showAppToast(`Đã áp dụng mẫu "${picked.title}"`, 'success');
+                            if (picked.images && picked.images.length > 0) {
+                              void loadSavedTemplateImages(picked.images);
+                              showAppToast(`Đã áp dụng mẫu "${picked.title}" (kèm ${picked.images.length} ảnh)`, 'success');
+                            } else {
+                              showAppToast(`Đã áp dụng mẫu "${picked.title}"`, 'success');
+                            }
                           }
                         }}
                         className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-200 rounded-lg text-navy focus:outline-none focus:ring-2 focus:ring-eztech max-w-[200px]"

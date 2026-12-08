@@ -18,19 +18,25 @@ import {
   MessageSquare,
   RotateCcw,
   Loader2,
-  X
+  X,
+  Sparkles,
+  Image as ImageIcon
 } from 'lucide-react';
 import {
   fetchRemindLeads,
   fetchRemindRecentMessages,
   fetchMessageTemplates,
   executeCopilotAction,
+  suggestCopilotReply,
+  getTemplateImageUrl,
   clearClientApiCache,
   isAbortError,
   getStoredAuth,
   type RemindLeadItem,
   type RemindSummary,
   type MessageTemplateItem,
+  type TemplateImageMeta,
+  type CopilotReplySuggestion,
   type RecentConversationMessage
 } from '../services/api';
 import { getTabDataScope } from '../config/permissions';
@@ -82,9 +88,14 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Chị');
   const [customerNameInput, setCustomerNameInput] = useState('');
   const [draftMessage, setDraftMessage] = useState('');
+  const [selectedImages, setSelectedImages] = useState<TemplateImageMeta[]>([]);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sentLeadIds, setSentLeadIds] = useState<Record<number, boolean>>({});
+  const [aiSuggestLoading, setAiSuggestLoading] = useState(false);
+  const [aiInstruction, setAiInstruction] = useState('');
+  const [aiContextSummary, setAiContextSummary] = useState('');
+  const [aiSuggestions, setAiSuggestions] = useState<CopilotReplySuggestion[]>([]);
   const [recentMsgsByConv, setRecentMsgsByConv] = useState<
     Record<string, { messages: RecentConversationMessage[]; source: 'db' | 'pancake' }>
   >({});
@@ -264,6 +275,10 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
     setSendPronoun('Chị');
     setCustomerNameInput(isPlaceholder ? '' : rawName);
     setDraftMessage('');
+    setSelectedImages([]);
+    setAiInstruction('');
+    setAiContextSummary('');
+    setAiSuggestions([]);
     setSendError(null);
     setRecentMsgsError(null);
     setRecentMsgsLoading(false);
@@ -280,7 +295,35 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   const handleSelectTemplate = (tpl: MessageTemplateItem) => {
     setSelectedTplId(tpl.id);
     setDraftMessage(applyPronounAndVars(tpl.content, sendPronoun, customerNameInput));
+    setSelectedImages(tpl.images || []);
     setSendError(null);
+  };
+
+  const handleAiSuggestReply = async () => {
+    if (!sendLead || aiSuggestLoading) return;
+    setAiSuggestLoading(true);
+    setAiContextSummary('');
+    setAiSuggestions([]);
+    setSendError(null);
+    try {
+      const res = await suggestCopilotReply({
+        conversation_id: sendLead.conversation_id || undefined,
+        sdt: sendLead.phone_number || undefined,
+        page_id: sendLead.page_id,
+        customer_name: customerNameInput.trim() || sendLead.name || undefined,
+        pronoun: sendPronoun,
+        instruction: aiInstruction.trim() || undefined,
+      });
+      setAiContextSummary(res.context_summary || '');
+      setAiSuggestions(res.suggestions || []);
+      if (!res.suggestions?.length) {
+        showAppToast('AI chưa tạo được gợi ý phù hợp, bạn thử nhập thêm hướng dẫn nhé.', 'info');
+      }
+    } catch (err: any) {
+      showAppToast(err?.response?.data?.detail || 'Không thể lấy gợi ý trả lời từ AI.', 'error');
+    } finally {
+      setAiSuggestLoading(false);
+    }
   };
 
   const handleChangeSendPronoun = (nextPronoun: CustomerPronoun) => {
@@ -299,7 +342,7 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
 
   const handleSendSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sendLead || !draftMessage.trim() || sending) return;
+    if (!sendLead || (!draftMessage.trim() && selectedImages.length === 0) || sending) return;
     setSending(true);
     setSendError(null);
     try {
@@ -310,6 +353,7 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
           page_id: sendLead.page_id,
           sdt: sendLead.phone_number || undefined,
           message: draftMessage.trim(),
+          image_ids: selectedImages.map(img => img.id),
         },
       });
       clearClientApiCache('/leads/remind');
@@ -325,7 +369,10 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
           const appended: RecentConversationMessage = {
             is_customer: false,
             sender_name: 'Bạn (vừa gửi)',
-            message: draftMessage.trim(),
+            message:
+              [draftMessage.trim(), selectedImages.length > 0 ? `[Đính kèm ${selectedImages.length} ảnh]` : '']
+                .filter(Boolean)
+                .join('\n') || '[Đã gửi tin nhắn]',
             sent_at: sentTimeLabel,
           };
           return {
@@ -1154,6 +1201,12 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                               <div className="min-w-0 space-y-0.5">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="text-xs font-semibold text-navy">{tpl.title}</span>
+                                  {tpl.images && tpl.images.length > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
+                                      <ImageIcon className="w-2.5 h-2.5" />
+                                      {tpl.images.length} ảnh
+                                    </span>
+                                  )}
                                   {templateScope === 'all' && (
                                     <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-500">
                                       {tpl.category}
@@ -1225,7 +1278,66 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                   </div>
                 </div>
 
-                {/* Bước 3: Nội dung tin nhắn */}
+                {/* Bước 3: AI gợi ý theo ngữ cảnh chat + Nội dung tin nhắn */}
+                <div className="p-2.5 rounded-xl bg-eztech-light/45 border border-eztech-border/80 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={aiInstruction}
+                      onChange={e => setAiInstruction(e.target.value)}
+                      placeholder="Hướng rep cho AI (tuỳ chọn: vd báo giá combo, hỏi lịch rảnh...)"
+                      className="flex-1 min-w-[180px] px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
+                    />
+                    <button
+                      type="button"
+                      disabled={aiSuggestLoading}
+                      onClick={handleAiSuggestReply}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg gradient-brand text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      {aiSuggestLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 text-gold-400" />
+                      )}
+                      <span>{aiSuggestLoading ? 'AI đang đọc chat...' : 'AI gợi ý trả lời'}</span>
+                    </button>
+                  </div>
+                  {aiContextSummary && (
+                    <p className="text-[11px] text-navy bg-white/90 rounded-lg px-2.5 py-1.5 border border-eztech-border/60">
+                      <span className="font-semibold text-eztech">Tóm tắt ngữ cảnh: </span>
+                      {aiContextSummary}
+                    </p>
+                  )}
+                  {aiSuggestions.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {aiSuggestions.map((sug, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            setDraftMessage(sug.reply);
+                            if (sug.template_id) {
+                              const matched = templates.find(t => t.id === sug.template_id);
+                              if (matched) {
+                                setSelectedTplId(matched.id);
+                                if (matched.images && matched.images.length > 0) {
+                                  setSelectedImages(matched.images);
+                                }
+                              }
+                            }
+                          }}
+                          className="text-left p-2.5 rounded-xl bg-white hover:bg-eztech-light border border-slate-200 hover:border-eztech transition-all cursor-pointer space-y-1"
+                        >
+                          <div className="text-[11px] font-bold text-eztech">{sug.label}</div>
+                          <div className="text-[11px] text-slate-600 line-clamp-3 leading-relaxed">
+                            {sug.reply}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label htmlFor="remind-send-textarea" className="text-xs font-semibold text-navy">
@@ -1238,13 +1350,46 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                   <textarea
                     id="remind-send-textarea"
                     rows={6}
-                    required
+                    required={selectedImages.length === 0}
                     value={draftMessage}
                     onChange={e => setDraftMessage(e.target.value)}
-                    placeholder="Chọn 1 mẫu tin nhắn Remind ở trên hoặc tự nhập nội dung cần gửi..."
+                    placeholder="Chọn 1 mẫu tin nhắn Remind ở trên, bấm AI gợi ý trả lời, hoặc tự nhập nội dung cần gửi..."
                     className="w-full px-3.5 py-2.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
                   />
                 </div>
+
+                {selectedImages.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-navy">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-eztech" />
+                        Ảnh đính kèm từ mẫu sẽ gửi kèm ({selectedImages.length} ảnh)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedImages([])}
+                        className="text-rose-600 hover:underline cursor-pointer"
+                      >
+                        Bỏ tất cả ảnh
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {selectedImages.map(img => (
+                        <div key={img.id} className="relative w-14 h-14 rounded-lg border border-slate-200 overflow-hidden bg-white">
+                          <img src={getTemplateImageUrl(img.id)} alt={img.filename} className="w-full h-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() => setSelectedImages(prev => prev.filter(x => x.id !== img.id))}
+                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-slate-900/75 text-white flex items-center justify-center hover:bg-rose-600 cursor-pointer"
+                            aria-label="Gỡ ảnh"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {sendError && (
                   <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
@@ -1257,11 +1402,12 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                     {selectedTemplate && (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
                           setDraftMessage(
                             applyPronounAndVars(selectedTemplate.content, sendPronoun, customerNameInput)
-                          )
-                        }
+                          );
+                          setSelectedImages(selectedTemplate.images || []);
+                        }}
                         className="px-3 py-2 rounded-xl text-xs font-medium text-slate-500 hover:text-navy hover:bg-slate-100 flex items-center gap-1.5 cursor-pointer"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
@@ -1281,7 +1427,7 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                     </button>
                     <button
                       type="submit"
-                      disabled={sending || !draftMessage.trim()}
+                      disabled={sending || (!draftMessage.trim() && selectedImages.length === 0)}
                       className="px-4 py-2 rounded-xl text-xs font-semibold gradient-brand text-white shadow-sm hover:opacity-95 disabled:opacity-45 flex items-center gap-1.5 cursor-pointer"
                     >
                       {sending ? (

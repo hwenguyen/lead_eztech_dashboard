@@ -14,6 +14,7 @@ import {
   Copy,
   Trash2,
   Calendar,
+  Receipt,
 } from 'lucide-react';
 import {
   fetchDealEntryInit,
@@ -37,7 +38,7 @@ import {
   type DealAuditLogItem,
   type DealSheetSyncConfig,
 } from '../services/api';
-import { getTabDataScope } from '../config/permissions';
+import { getTabDataScope, INVOICE_SCRIPT_URL } from '../config/permissions';
 import { toSafeHttpUrl, copyToClipboard } from '../utils/format';
 import { showAppToast } from '../utils/toast';
 import { AccessibleModal } from './AccessibleModal';
@@ -1041,6 +1042,29 @@ export function AppScriptTool() {
     }
   };
 
+  const handleOpenInvoiceWithCopy = async (d: SalesDealRecord) => {
+    const lines = [
+      `Họ và tên: ${d.hoTen || ''}`,
+      `Số điện thoại: ${d.sdt || ''}`,
+      `Email: ${d.email || ''}`,
+      `Chương trình: ${d.chuongTrinh || ''}`,
+      `Lớp học: ${d.lop || ''}`,
+      `Ngày thu: ${fmtDateVi(d.ngayThu)}`,
+      `Số tiền đã thu: ${fmtMoney(d.daThu)} VNĐ`,
+      `Tổng học phí: ${fmtMoney(d.tongTien)} VNĐ`,
+      ...(d.conNo > 0 ? [`Còn nợ: ${fmtMoney(d.conNo)} VNĐ`] : []),
+      `NV chăm sóc: ${d.nvCS || ''}`,
+      ...(d.note ? [`Ghi chú: ${d.note}`] : []),
+    ];
+    const ok = await copyToClipboard(lines.join('\n'));
+    window.open(INVOICE_SCRIPT_URL, '_blank', 'noopener,noreferrer');
+    if (ok) {
+      showAppToast(`Đã copy thông tin xuất HĐ "${d.hoTen}" (${d.sdt}) & mở trang Xuất hoá đơn!`, 'success');
+    } else {
+      showAppToast('Đã mở trang Xuất hoá đơn (trình duyệt chặn copy tự động).', 'info');
+    }
+  };
+
   const handleCopyMultipleRows = async (rowsToCopy: SalesDealRecord[], includeHeader: boolean = false) => {
     if (rowsToCopy.length === 0) return;
     const headerCols = [
@@ -1788,6 +1812,15 @@ export function AppScriptTool() {
                                   Thu nợ
                                 </button>
                               )}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenInvoiceWithCopy(d)}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded transition-colors cursor-pointer"
+                                title="Copy sẵn thông tin học viên & số tiền rồi mở trang Xuất hoá đơn"
+                              >
+                                <Receipt className="w-3 h-3" />
+                                <span>Xuất HĐ</span>
+                              </button>
                             </div>
                           </td>
 

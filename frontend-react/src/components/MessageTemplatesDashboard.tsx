@@ -11,19 +11,28 @@ import {
   Sparkles,
   RotateCcw,
   X,
+  Image as ImageIcon,
+  Loader2,
 } from 'lucide-react';
 import {
   fetchMessageTemplates,
   saveMessageTemplate,
   deleteMessageTemplate,
   resetDefaultMessageTemplates,
+  uploadTemplateImage,
+  getTemplateImageUrl,
   type MessageTemplateItem,
+  type TemplateImageMeta,
   type AuthUser,
 } from '../services/api';
 import { AccessibleModal } from './AccessibleModal';
 import { showAppToast } from '../utils/toast';
 
 export const DRAFT_BROADCAST_TEMPLATE_KEY = 'eztech_draft_broadcast_template';
+export const DRAFT_BROADCAST_IMAGES_KEY = 'eztech_draft_broadcast_images';
+const MAX_TEMPLATE_IMAGES = 5;
+const MAX_TEMPLATE_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_TEMPLATE_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 
 interface MessageTemplatesDashboardProps {
   currentUser: AuthUser;
@@ -97,8 +106,11 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
   const [formTitle, setFormTitle] = useState('');
   const [formCategory, setFormCategory] = useState('Tư vấn / Khai thác');
   const [formContent, setFormContent] = useState('');
+  const [formImages, setFormImages] = useState<TemplateImageMeta[]>([]);
+  const [uploadingImages, setUploadingImages] = useState(false);
   const [saving, setSaving] = useState(false);
   const contentRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modal chỉnh sửa nhanh & chọn ngôi xưng khi bấm Sao chép
   const [copyTpl, setCopyTpl] = useState<MessageTemplateItem | null>(null);
@@ -174,6 +186,11 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
   const handleSendBulk = (tpl: MessageTemplateItem) => {
     try {
       localStorage.setItem(DRAFT_BROADCAST_TEMPLATE_KEY, tpl.content);
+      if (tpl.images && tpl.images.length > 0) {
+        localStorage.setItem(DRAFT_BROADCAST_IMAGES_KEY, JSON.stringify(tpl.images));
+      } else {
+        localStorage.removeItem(DRAFT_BROADCAST_IMAGES_KEY);
+      }
     } catch {
       // ignore storage errors
     }
@@ -187,6 +204,7 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
           mode: 'send',
           templateId: tpl.id,
           rawContent: tpl.content,
+          templateImages: tpl.images || [],
           message: applyPronounAndVars(tpl.content, 'Chị', ''),
         },
       })
@@ -198,6 +216,7 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
     setFormTitle('');
     setFormCategory(categories[0] || 'Tư vấn / Khai thác');
     setFormContent('');
+    setFormImages([]);
     setModalOpen(true);
   };
 
@@ -206,7 +225,64 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
     setFormTitle(tpl.title);
     setFormCategory(tpl.category);
     setFormContent(tpl.content);
+    setFormImages(tpl.images || []);
     setModalOpen(true);
+  };
+
+  const handleTemplateImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length) return;
+
+    const remainingSlots = MAX_TEMPLATE_IMAGES - formImages.length;
+    if (remainingSlots <= 0) {
+      showAppToast(`Mỗi mẫu chỉ lưu tối đa ${MAX_TEMPLATE_IMAGES} ảnh.`, 'error');
+      return;
+    }
+
+    const picked = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      showAppToast(`Chỉ nhận thêm tối đa ${remainingSlots} ảnh (tổng ${MAX_TEMPLATE_IMAGES} ảnh/mẫu).`, 'info');
+    }
+
+    setUploadingImages(true);
+    const uploadedList: TemplateImageMeta[] = [];
+    try {
+      for (const file of picked) {
+        const mime = (file.type || '').toLowerCase() === 'image/jpg' ? 'image/jpeg' : (file.type || '').toLowerCase();
+        if (!ALLOWED_TEMPLATE_IMAGE_MIMES.includes(mime)) {
+          showAppToast(`Ảnh "${file.name}" không đúng định dạng JPG/PNG/GIF/WEBP.`, 'error');
+          continue;
+        }
+        if (file.size > MAX_TEMPLATE_IMAGE_BYTES) {
+          showAppToast(`Ảnh "${file.name}" vượt quá 5MB.`, 'error');
+          continue;
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error(`Không thể đọc "${file.name}".`));
+          reader.readAsDataURL(file);
+        });
+        const base64Part = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+        const res = await uploadTemplateImage({
+          filename: file.name,
+          content_type: mime,
+          data_base64: base64Part,
+        });
+        if (res.image) {
+          uploadedList.push(res.image);
+        }
+      }
+      if (uploadedList.length > 0) {
+        setFormImages((prev) => [...prev, ...uploadedList].slice(0, MAX_TEMPLATE_IMAGES));
+        showAppToast(`Đã tải lên ${uploadedList.length} ảnh cho mẫu.`, 'success');
+      }
+    } catch (err: any) {
+      showAppToast(err?.response?.data?.detail || err?.message || 'Lỗi tải ảnh mẫu.', 'error');
+    } finally {
+      setUploadingImages(false);
+    }
   };
 
   const insertVar = (tag: string) => {
@@ -235,6 +311,7 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
         title: formTitle.trim(),
         category: formCategory,
         content: formContent.trim(),
+        images: formImages,
       });
       setTemplates(res.templates);
       setModalOpen(false);
@@ -429,6 +506,32 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 whitespace-pre-wrap leading-relaxed max-h-[160px] overflow-y-auto custom-scrollbar">
                     {displayedText}
                   </div>
+
+                  {tpl.images && tpl.images.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {tpl.images.map((img) => (
+                        <a
+                          key={img.id}
+                          href={getTemplateImageUrl(img.id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={img.filename}
+                          className="w-11 h-11 rounded-lg border border-slate-200 overflow-hidden bg-slate-100 hover:border-eztech transition-colors shrink-0"
+                        >
+                          <img
+                            src={getTemplateImageUrl(img.id)}
+                            alt={img.filename}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        </a>
+                      ))}
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10.5px] font-semibold">
+                        <ImageIcon className="w-3 h-3" />
+                        {tpl.images.length} ảnh
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2 pt-1 border-t border-slate-100">
@@ -568,6 +671,57 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
             />
           </div>
 
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-navy flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-eztech" />
+                <span>Ảnh đính kèm mẫu ({formImages.length}/{MAX_TEMPLATE_IMAGES})</span>
+              </label>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/gif,image/webp"
+                multiple
+                className="hidden"
+                onChange={handleTemplateImageSelect}
+              />
+              <button
+                type="button"
+                disabled={uploadingImages || formImages.length >= MAX_TEMPLATE_IMAGES}
+                onClick={() => imageInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-eztech-light text-eztech hover:bg-eztech-border/50 disabled:opacity-45 cursor-pointer"
+              >
+                {uploadingImages ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                <span>{uploadingImages ? 'Đang tải ảnh...' : 'Thêm ảnh'}</span>
+              </button>
+            </div>
+            {formImages.length > 0 && (
+              <div className="flex flex-wrap gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                {formImages.map((img) => (
+                  <div
+                    key={img.id}
+                    className="relative group w-16 h-16 rounded-xl border border-slate-200 overflow-hidden bg-white"
+                    title={img.filename}
+                  >
+                    <img
+                      src={getTemplateImageUrl(img.id)}
+                      alt={img.filename}
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setFormImages((prev) => prev.filter((x) => x.id !== img.id))}
+                      title="Gỡ ảnh này"
+                      className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 text-white flex items-center justify-center opacity-90 hover:bg-rose-600 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
@@ -578,7 +732,7 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || uploadingImages}
               className="px-4 py-2 rounded-xl text-xs font-semibold gradient-brand text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
               {saving ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Lưu mẫu mới'}
@@ -664,6 +818,32 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
             className="w-full px-3.5 py-2.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
           />
         </div>
+
+        {copyTpl?.images && copyTpl.images.length > 0 && (
+          <div className="space-y-1.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+            <span className="block text-[11px] font-semibold text-navy">
+              Ảnh lưu sẵn của mẫu ({copyTpl.images.length} ảnh — bấm để mở/tải):
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {copyTpl.images.map((img) => (
+                <a
+                  key={img.id}
+                  href={getTemplateImageUrl(img.id)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={img.filename}
+                  className="w-14 h-14 rounded-lg border border-slate-200 overflow-hidden bg-white hover:border-eztech"
+                >
+                  <img
+                    src={getTemplateImageUrl(img.id)}
+                    alt={img.filename}
+                    className="w-full h-full object-cover"
+                  />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <button

@@ -14,11 +14,13 @@ from sqlalchemy.orm import Session, joinedload
 from backend.ai_rag import (
     GEMINI_BASE_URL,
     GENERATION_MODELS,
+    _format_chat_messages_for_context,
     build_live_data_context,
     get_gemini_api_key,
     retrieve_relevant_chunks,
 )
 from backend.auth import get_current_user
+from backend.broadcast import _send_images_with_auto_reupload, decode_broadcast_images
 from backend.bulletin_notifier import invalidate_exact_reminder_cache
 from backend.deal_entry import (
     _active_sales_filter,
@@ -32,7 +34,7 @@ from backend.deal_entry import (
     write_audit_log,
     write_lists,
 )
-from backend.message_templates import get_message_templates
+from backend.message_templates import get_message_templates, load_template_images_for_send
 from backend.rbac_config import (
     TAB_DISPLAY_NAMES,
     employee_matches_field,
@@ -48,6 +50,7 @@ from database.models import (
     DealWin,
     DimLead,
     FactLeadActivity,
+    RawConversation,
     SalesDeal,
     WorkReminder,
     get_vn_now,
@@ -167,6 +170,87 @@ class CopilotExecuteRequest(BaseModel):
         "send_pancake_message",
     ]
     payload: Dict[str, Any] = Field(default_factory=dict)
+
+
+class CopilotSuggestReplyRequest(BaseModel):
+    conversation_id: Optional[str] = None
+    sdt: Optional[str] = None
+    page_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    pronoun: str = "Anh/Chị"
+    instruction: Optional[str] = None
+
+
+SUGGEST_REPLY_SYSTEM_PROMPT = """Bạn là Trợ lý Sales EzTech chuyên nghiệp (tư vấn khóa học Data Finance: Power BI, Power Query, Excel & AI cho Kế toán - Tài chính).
+Nhiệm vụ: Đọc lịch sử chat gần đây với khách hàng + thông tin hồ sơ + tài liệu nội bộ (RAG) + Kho tin nhắn mẫu để đề xuất **3 phương án trả lời** ngắn gọn, tự nhiên, đúng trọng tâm câu hỏi/rào cản cuối cùng của khách.
+
+BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown):
+{
+  "context_summary": "Tóm tắt 1 câu khách đang hỏi gì / vướng gì (hoặc đã im lặng ở bước nào).",
+  "suggestions": [
+    {
+      "label": "Tên ngắn hướng trả lời (VD: Giải đáp học phí & giữ ưu đãi)",
+      "reply": "Nội dung tin nhắn hoàn chỉnh bằng tiếng Việt, xưng hô đúng theo yêu cầu, bỏ spintax {a|b}, sẵn sàng bấm Gửi ngay.",
+      "template_id": null
+    }
+  ]
+}
+
+Quy tắc:
+- Luôn tạo đúng 2–3 phương án khác góc tiếp cận nhau (VD: 1 phương án giải đáp trực tiếp + chốt bước tiếp theo; 1 phương án bám sát mẫu chuẩn nếu có mẫu khớp; 1 phương án nhẹ nhàng/hỏi lại nhu cầu).
+- Tôn trọng tuyệt đối `Xưng hô khách`: nếu là "Em" thì Sale xưng "Anh/Chị" (hoặc "bên anh/bên em" tự nhiên); nếu là "Anh"/"Chị"/"Anh/Chị" thì Sale xưng "em".
+- Nếu có mẫu phù hợp trong `[KHO TIN NHẮN MẪU]`, có thể điền `template_id` tương ứng (ưu tiên giữ trọn ý/link chuẩn của mẫu khi khách cần lộ trình/quyền lợi/remind). Không bịa thông tin học phí/lịch học ngoài tài liệu được cung cấp.
+"""
+
+
+def _load_recent_chat_for_conversations(
+    db: Session,
+    conv_pairs: List[Tuple[FactLeadActivity, DimLead]],
+    fetch_live_if_empty: bool = False,
+    max_convs: int = 2,
+) -> Tuple[List[str], str]:
+    """Đọc tin nhắn gần đây từ RawConversation (chỉ lấy payload['messages']) để AI hiểu ngữ cảnh chat."""
+    target_pairs = conv_pairs[:max_convs]
+    cids = [a.conversation_id for a, _ in target_pairs if a.conversation_id]
+    if not cids:
+        return [], ""
+
+    raw_rows = (
+        db.query(RawConversation.pancake_id, RawConversation.payload["messages"])
+        .filter(RawConversation.pancake_id.in_(cids))
+        .all()
+    )
+    msgs_by_cid = {pid: m for pid, m in raw_rows}
+
+    blocks: List[str] = []
+    customer_query_hints: List[str] = []
+    for act_row, lead_row in target_pairs:
+        raw_msgs = msgs_by_cid.get(act_row.conversation_id)
+        if not raw_msgs and fetch_live_if_empty:
+            api_page_id = resolve_api_page_id(lead_row.page_id, act_row.conversation_id)
+            tok = get_token_for_page(api_page_id, act_row.conversation_id)
+            if tok:
+                try:
+                    res = PancakeClient(api_token=tok).fetch_conversation_messages_page(api_page_id, act_row.conversation_id)
+                    if res.get("success") and isinstance(res.get("messages"), list):
+                        raw_msgs = res["messages"]
+                except Exception:
+                    pass
+        if not raw_msgs:
+            continue
+
+        lines, total_cnt = _format_chat_messages_for_context(raw_msgs, max_chars=4200, max_head=6, max_tail=18)
+        if lines:
+            pname = resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id
+            blocks.append(
+                f"Hội thoại trên {pname} ({total_cnt} tin, tag: {act_row.status_tag or 'chưa gắn'}):\n"
+                + "\n".join(lines)
+            )
+            for ln in lines[-6:]:
+                if "Khách:" in ln:
+                    customer_query_hints.append(ln.split("Khách:", 1)[-1].strip())
+
+    return blocks, " ".join(customer_query_hints)[-500:]
 
 
 def _extract_phones(text: str) -> List[str]:
@@ -509,6 +593,11 @@ def _build_copilot_context(
                 )
             blocks.append("[HỘI THOẠI PANCAKE KHỚP SĐT]\n" + "\n".join(conv_lines))
             tools_used.append("Hội thoại Pancake")
+
+            chat_blocks, _ = _load_recent_chat_for_conversations(db, visible_convs, max_convs=2)
+            if chat_blocks:
+                blocks.append("[TIN NHẮN GẦN ĐÂY VỚI KHÁCH]\n" + "\n\n".join(chat_blocks))
+                tools_used.append("Lịch sử chat Pancake")
     else:
         requested_page_ctx = _extract_requested_page_name(message)
 
@@ -571,6 +660,7 @@ def _call_gemini_copilot_json(
     user_prompt: str,
     history: List[Dict[str, str]],
     api_key: str,
+    system_prompt: str = COPILOT_SYSTEM_PROMPT,
 ) -> Tuple[Dict[str, Any], str]:
     contents: List[Dict[str, Any]] = []
     for msg in history[-6:]:
@@ -581,7 +671,7 @@ def _call_gemini_copilot_json(
     contents.append({"role": "user", "parts": [{"text": user_prompt}]})
 
     base_payload: Dict[str, Any] = {
-        "systemInstruction": {"parts": [{"text": COPILOT_SYSTEM_PROMPT}]},
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
         "generationConfig": {
             "temperature": 0.2,
@@ -1034,7 +1124,10 @@ def _validate_and_enrich_action(
 
     if action_type == "send_pancake_message":
         msg_text = str(payload.get("message") or "").strip()
-        if not msg_text:
+        raw_img_ids = payload.get("image_ids") if isinstance(payload.get("image_ids"), list) else []
+        clean_img_ids = [str(x).strip() for x in raw_img_ids if str(x).strip()][:5]
+        tpl_id = str(payload.get("template_id") or "").strip() or None
+        if not msg_text and not clean_img_ids and not tpl_id:
             return None, "Nội dung tin nhắn gửi khách không được để trống."
         pair, all_pairs, err = _resolve_target_conversation(
             db, user, payload.get("conversation_id"), payload.get("sdt"), payload.get("page_id")
@@ -1051,6 +1144,8 @@ def _validate_and_enrich_action(
                 "page_id": lead_row.page_id,
                 "sdt": opt["phone"],
                 "message": msg_text,
+                **({"image_ids": clean_img_ids} if clean_img_ids else {}),
+                **({"template_id": tpl_id} if tpl_id else {}),
             },
             "preview": {
                 "student_name": opt["customer_name"],
@@ -1093,6 +1188,124 @@ def lookup_copilot_conversations(
         "lop": deal.lop if deal else "",
         "conversations": convs,
         "error": err if not convs else None,
+    }
+
+
+@router.post("/suggest-reply")
+def copilot_suggest_reply(
+    req: CopilotSuggestReplyRequest,
+    current_user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Đọc tin nhắn gần đây của hội thoại + RAG + Kho mẫu để AI gợi ý 2-3 câu trả lời sát ngữ cảnh."""
+    if not (
+        has_tab_access(current_user, "remind")
+        or has_tab_access(current_user, "ai_assistant")
+        or has_tab_access(current_user, "message_templates")
+    ):
+        raise HTTPException(status_code=403, detail="Bạn không có quyền sử dụng gợi ý trả lời AI.")
+
+    pair, _, err = _resolve_target_conversation(db, current_user, req.conversation_id, req.sdt, req.page_id)
+    if err or not pair:
+        raise HTTPException(
+            status_code=403 if "phạm vi" in (err or "") or "quyền" in (err or "") else 404,
+            detail=err or "Không tìm thấy hội thoại khách hàng.",
+        )
+
+    act_row, lead_row = pair
+    pname = resolve_canonical_page_name(lead_row.page_id) or lead_row.page_id
+    chat_blocks, customer_hints = _load_recent_chat_for_conversations(
+        db, [pair], fetch_live_if_empty=True, max_convs=1
+    )
+
+    deal_ctx = ""
+    if lead_row.phone_number:
+        deal_row = (
+            db.query(SalesDeal)
+            .filter(_active_sales_filter(), SalesDeal.sdt == lead_row.phone_number)
+            .order_by(desc(SalesDeal.ngay_thu), desc(SalesDeal.id))
+            .first()
+        )
+        if deal_row and _can_see_deal_row(deal_row, current_user):
+            deal_ctx = _serialize_student_brief(deal_row)
+
+    rag_query = " ".join(x for x in [customer_hints, (req.instruction or "").strip()] if x).strip()
+    if not rag_query:
+        rag_query = f"tư vấn khóa học Data Finance {act_row.status_tag or ''}"
+
+    api_key = get_gemini_api_key(db)
+    chunks = retrieve_relevant_chunks(
+        db=db,
+        query_text=rag_query,
+        categories=["sale", "b2b_b2c", "chung"],
+        api_key=api_key,
+        top_k=3,
+    )
+    rag_block = (
+        "\n\n".join(f"[{c['doc_name']}]\n{c['content'][:650]}" for c in chunks)
+        if chunks
+        else "(Chưa có chunk RAG khớp)"
+    )
+
+    all_tpls = get_message_templates(db)
+    ranked_tpls = _select_relevant_templates(all_tpls, rag_query, limit=6)
+    tpl_lines = [
+        f"- id={t.get('id')} | [{t.get('category')}] {t.get('title')}: {(t.get('content') or '')[:550]}"
+        for t, _ in ranked_tpls
+    ]
+
+    cus_name = (req.customer_name or lead_row.name or "").strip()
+    pronoun = (req.pronoun or "Anh/Chị").strip()
+    user_prompt = (
+        f"[THÔNG TIN KHÁCH HÀNG]\n"
+        f"- Tên: {cus_name or '(ẩn)'} | Xưng hô với khách: {pronoun}\n"
+        f"- Kênh: {pname} | SĐT: {lead_row.phone_number or '(chưa có)'} | Tag: {act_row.status_tag or '(chưa gắn)'}\n"
+        + (f"- Hồ sơ học viên/công nợ: {deal_ctx}\n" if deal_ctx else "")
+        + f"\n[LỊCH SỬ TIN NHẮN GẦN ĐÂY]\n"
+        + ("\n\n".join(chat_blocks) if chat_blocks else "(Chưa có lịch sử tin nhắn trong hệ thống, hãy gợi ý lời mở đầu/khai thác phù hợp tag hiện tại)")
+        + f"\n\n[TÀI LIỆU RAG NỘI BỘ]\n{rag_block}"
+        + (f"\n\n[KHO TIN NHẮN MẪU]\n" + "\n".join(tpl_lines) if tpl_lines else "")
+        + (f"\n\n[YÊU CẦU BỔ SUNG CỦA SALE]\n{req.instruction.strip()}" if req.instruction and req.instruction.strip() else "")
+    )
+
+    parsed, model_used = _call_gemini_copilot_json(
+        user_prompt=user_prompt,
+        history=[],
+        api_key=api_key,
+        system_prompt=SUGGEST_REPLY_SYSTEM_PROMPT,
+    )
+
+    valid_tpl_ids = {t.get("id") for t in all_tpls if t.get("id")}
+    raw_suggestions = parsed.get("suggestions") if isinstance(parsed.get("suggestions"), list) else []
+    cleaned_suggestions: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_suggestions[:3]):
+        if not isinstance(item, dict):
+            continue
+        reply_txt = str(item.get("reply") or "").strip()
+        if not reply_txt:
+            continue
+        label_txt = str(item.get("label") or f"Phương án {idx + 1}").strip()
+        tid = str(item.get("template_id") or "").strip()
+        cleaned_suggestions.append({
+            "label": label_txt[:80],
+            "reply": reply_txt,
+            "template_id": tid if tid in valid_tpl_ids else None,
+        })
+
+    if not cleaned_suggestions and parsed.get("reply"):
+        cleaned_suggestions.append({
+            "label": "Gợi ý trả lời",
+            "reply": str(parsed.get("reply")).strip(),
+            "template_id": None,
+        })
+
+    return {
+        "conversation_id": act_row.conversation_id,
+        "page_name": pname,
+        "context_summary": str(parsed.get("context_summary") or "").strip(),
+        "suggestions": cleaned_suggestions,
+        "has_chat_history": bool(chat_blocks),
+        "model": model_used,
     }
 
 
@@ -1398,8 +1611,24 @@ def copilot_execute(
 
     if req.action_type == "send_pancake_message":
         msg_text = str(req.payload.get("message") or "").strip()
-        if not msg_text:
-            raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
+        raw_img_ids = req.payload.get("image_ids") if isinstance(req.payload.get("image_ids"), list) else []
+        clean_img_ids = [str(x).strip() for x in raw_img_ids if str(x).strip()][:5]
+        tpl_id = str(req.payload.get("template_id") or "").strip() or None
+        raw_inline_images = req.payload.get("images") if isinstance(req.payload.get("images"), list) else []
+
+        loaded_images = load_template_images_for_send(
+            db,
+            template_id=tpl_id if not clean_img_ids else None,
+            image_ids=clean_img_ids or None,
+        )
+        combined_raw_images = loaded_images + raw_inline_images[:5]
+        try:
+            decoded_images = decode_broadcast_images(combined_raw_images[:5]) if combined_raw_images else []
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        if not msg_text and not decoded_images:
+            raise HTTPException(status_code=400, detail="Nội dung tin nhắn hoặc ảnh đính kèm không được để trống.")
         if len(msg_text) > 3500:
             raise HTTPException(status_code=400, detail="Nội dung tin nhắn vượt quá 3500 ký tự.")
 
@@ -1420,9 +1649,25 @@ def copilot_execute(
             )
 
         client = PancakeClient(api_token=page_tok)
-        res = client.send_message(api_page_id, act_row.conversation_id, message=msg_text)
-        if not res.get("success"):
-            raise HTTPException(status_code=502, detail=res.get("message") or "Không thể gửi tin nhắn qua Pancake API.")
+        if msg_text:
+            res = client.send_message(api_page_id, act_row.conversation_id, message=msg_text)
+            if not res.get("success"):
+                raise HTTPException(status_code=502, detail=res.get("message") or "Không thể gửi tin nhắn qua Pancake API.")
+
+        if decoded_images:
+            img_res = _send_images_with_auto_reupload(
+                client=client,
+                api_page_id=api_page_id,
+                conversation_id=act_row.conversation_id,
+                decoded_images=decoded_images,
+                uploaded_cache={},
+                is_zalo=is_zalo_channel(lead_row.page_id, act_row.conversation_id),
+            )
+            if not img_res.get("success"):
+                raise HTTPException(
+                    status_code=502,
+                    detail=img_res.get("message") or "Đã gửi chữ nhưng gửi ảnh đính kèm qua Pancake thất bại.",
+                )
 
         act_row.is_contacted = True
         act_row.contacted_at = now_vn
@@ -1432,10 +1677,15 @@ def copilot_execute(
                 hook()
             except Exception:
                 pass
+        img_note = f" (kèm {len(decoded_images)} ảnh)" if decoded_images else ""
         return {
             "ok": True,
-            "message": f"Đã gửi tin nhắn qua {page_name} tới {lead_row.name or lead_row.phone_number or act_row.conversation_id}.",
-            "data": {"conversation_id": act_row.conversation_id, "page_id": lead_row.page_id},
+            "message": f"Đã gửi tin nhắn{img_note} qua {page_name} tới {lead_row.name or lead_row.phone_number or act_row.conversation_id}.",
+            "data": {
+                "conversation_id": act_row.conversation_id,
+                "page_id": lead_row.page_id,
+                "sent_images": len(decoded_images),
+            },
         }
 
     raise HTTPException(status_code=400, detail="Loại hành động không được hỗ trợ.")

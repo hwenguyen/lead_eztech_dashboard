@@ -230,6 +230,9 @@ export function canAccessTab(user: AuthUser | null | undefined, tabId: AppTabId)
   return perms.isAdmin || perms.allowedTabs.includes(tabId);
 }
 
+export const INVOICE_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbywN2OeDtwsqXNW3Z-2j5KJ147auCNsZF6epEoWxzKK1QLO0JQvYYuXTiJWhXlXBm5h/exec';
+
 export function getTabDataScope(user: AuthUser | null | undefined, tabId: AppTabId): DataScopeType {
   if (!user) return 'personal';
   const perms = getEffectivePermissions(user);

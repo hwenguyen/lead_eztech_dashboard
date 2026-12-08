@@ -34,6 +34,7 @@ const READONLY_POST_SUBSTRINGS = [
   '/ai/chat',
   '/ai/copilot/chat',
   '/ai/copilot/lookup',
+  '/ai/copilot/suggest-reply',
   '/work-report/ai-autofill',
   '/broadcast/preview',
   '/add-friend/parse-phones',
@@ -1924,16 +1925,61 @@ export const lookupCopilotConversations = async (phone: string): Promise<Copilot
   return res.data;
 };
 
+export interface TemplateImageMeta {
+  id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+}
+
 export interface MessageTemplateItem {
   id: string;
   title: string;
   category: string;
   content: string;
+  images?: TemplateImageMeta[];
   created_by?: string;
   owner_username?: string;
   updated_at?: string;
   updated_by?: string;
 }
+
+export const getTemplateImageUrl = (imgId: string): string =>
+  `${API_BASE_URL}/templates/images/${encodeURIComponent(imgId)}`;
+
+export const uploadTemplateImage = async (payload: {
+  filename: string;
+  content_type: string;
+  data_base64: string;
+}): Promise<{ ok: boolean; image: TemplateImageMeta }> => {
+  const res = await apiClient.post('/templates/images', payload, { timeout: 45000 });
+  return res.data;
+};
+
+export const fetchTemplateImageAsBase64 = async (
+  img: TemplateImageMeta
+): Promise<{ filename: string; content_type: string; data_base64: string; sizeBytes: number; previewUrl: string }> => {
+  const url = getTemplateImageUrl(img.id);
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`Không thể tải ảnh mẫu "${img.filename}".`);
+  }
+  const blob = await resp.blob();
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Không thể đọc dữ liệu ảnh.'));
+    reader.readAsDataURL(blob);
+  });
+  const base64Part = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+  return {
+    filename: img.filename || `${img.id}.jpg`,
+    content_type: blob.type || img.content_type || 'image/jpeg',
+    data_base64: base64Part,
+    sizeBytes: blob.size || img.size_bytes || 0,
+    previewUrl: url,
+  };
+};
 
 export const fetchMessageTemplates = async (): Promise<{
   templates: MessageTemplateItem[];
@@ -1948,6 +1994,7 @@ export const saveMessageTemplate = async (payload: {
   title: string;
   category: string;
   content: string;
+  images?: TemplateImageMeta[];
 }): Promise<{ ok: boolean; template: MessageTemplateItem; templates: MessageTemplateItem[] }> => {
   const res = await apiClient.post('/templates', payload);
   return res.data;
@@ -1988,6 +2035,35 @@ export const sendCopilotChat = async (payload: {
   active_tab?: string;
 }): Promise<CopilotChatResponse> => {
   const res = await apiClient.post<CopilotChatResponse>('/ai/copilot/chat', payload, { timeout: 90000 });
+  return res.data;
+};
+
+export interface CopilotReplySuggestion {
+  label: string;
+  reply: string;
+  template_id?: string | null;
+}
+
+export interface CopilotSuggestReplyResponse {
+  conversation_id: string;
+  page_name: string;
+  context_summary: string;
+  suggestions: CopilotReplySuggestion[];
+  has_chat_history: boolean;
+  model?: string;
+}
+
+export const suggestCopilotReply = async (payload: {
+  conversation_id?: string;
+  sdt?: string;
+  page_id?: string;
+  customer_name?: string;
+  pronoun?: string;
+  instruction?: string;
+}): Promise<CopilotSuggestReplyResponse> => {
+  const res = await apiClient.post<CopilotSuggestReplyResponse>('/ai/copilot/suggest-reply', payload, {
+    timeout: 60000,
+  });
   return res.data;
 };
 

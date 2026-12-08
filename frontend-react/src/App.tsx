@@ -28,6 +28,7 @@ import {
 import {
   canAccessTab,
   getEffectivePermissions,
+  INVOICE_SCRIPT_URL,
   type AppTabId,
 } from './config/permissions';
 
@@ -50,8 +51,6 @@ const BtvnGraderDashboard = lazy(() => import('./components/BtvnGraderDashboard'
 const DataExportDashboard = lazy(() => import('./components/DataExportDashboard').then((m) => ({ default: m.DataExportDashboard })));
 const ProfilePage = lazy(() => import('./components/ProfilePage').then((m) => ({ default: m.ProfilePage })));
 const ChangePasswordModal = lazy(() => import('./components/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal })));
-
-const INVOICE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbywN2OeDtwsqXNW3Z-2j5KJ147auCNsZF6epEoWxzKK1QLO0JQvYYuXTiJWhXlXBm5h/exec';
 
 const TAG_PIE_COLOR_MAP: Record<string, string> = {
   'Đào tạo': 'var(--ez-chart-navy)',
