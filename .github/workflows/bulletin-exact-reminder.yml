@@ -43,8 +43,11 @@ jobs:
           import json
           from database.db import SessionLocal
           from backend.bulletin_notifier import dispatch_due_exact_reminders
+          from backend.scheduled_messages import dispatch_due_scheduled_messages
 
           with SessionLocal() as db:
               res = dispatch_due_exact_reminders(db=db, dry_run=False)
               print("EXACT:", json.dumps(res, ensure_ascii=False))
+              sched = dispatch_due_scheduled_messages(db=db, dry_run=False)
+              print("SCHEDULED:", json.dumps(sched, ensure_ascii=False))
           EOF

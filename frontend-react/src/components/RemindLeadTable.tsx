@@ -20,7 +20,11 @@ import {
   Loader2,
   X,
   Sparkles,
-  Image as ImageIcon
+  Image as ImageIcon,
+  ChevronLeft,
+  ChevronRight,
+  CalendarClock,
+  Trash2
 } from 'lucide-react';
 import {
   fetchRemindLeads,
@@ -29,6 +33,10 @@ import {
   executeCopilotAction,
   suggestCopilotReply,
   getTemplateImageUrl,
+  createScheduledMessage,
+  fetchScheduledMessages,
+  cancelScheduledMessage,
+  dispatchDueScheduledMessagesNow,
   clearClientApiCache,
   isAbortError,
   getStoredAuth,
@@ -37,10 +45,12 @@ import {
   type MessageTemplateItem,
   type TemplateImageMeta,
   type CopilotReplySuggestion,
-  type RecentConversationMessage
+  type RecentConversationMessage,
+  type ScheduledMessageItem
 } from '../services/api';
 import { getTabDataScope } from '../config/permissions';
-import { safeFormatDate, toSafeHttpUrl, copyToClipboard } from '../utils/format';
+import { safeFormatDate, toSafeHttpUrl, copyToClipboard, getVnTodayStr } from '../utils/format';
+import { detectCustomerPronoun } from '../utils/pronoun';
 import { ErrorBanner } from './ErrorBanner';
 import { AccessibleModal } from './AccessibleModal';
 import { PRONOUN_OPTIONS, applyPronounAndVars, type CustomerPronoun } from './MessageTemplatesDashboard';
@@ -85,7 +95,9 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   const [templateScope, setTemplateScope] = useState<'remind' | 'all' | 'recent'>('remind');
   const [templateSearch, setTemplateSearch] = useState('');
   const [selectedTplId, setSelectedTplId] = useState('');
-  const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Chị');
+  const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Anh/Chị');
+  const [pronounHint, setPronounHint] = useState('');
+  const [manualPronounOverride, setManualPronounOverride] = useState(false);
   const [customerNameInput, setCustomerNameInput] = useState('');
   const [draftMessage, setDraftMessage] = useState('');
   const [selectedImages, setSelectedImages] = useState<TemplateImageMeta[]>([]);
@@ -96,6 +108,16 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   const [aiInstruction, setAiInstruction] = useState('');
   const [aiContextSummary, setAiContextSummary] = useState('');
   const [aiSuggestions, setAiSuggestions] = useState<CopilotReplySuggestion[]>([]);
+
+  // Hẹn giờ gửi tin 1-1
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleAt, setScheduleAt] = useState(() => `${getVnTodayStr(1)}T08:30`);
+  const [scheduledModalOpen, setScheduledModalOpen] = useState(false);
+  const [scheduledList, setScheduledList] = useState<ScheduledMessageItem[]>([]);
+  const [scheduledPendingCount, setScheduledPendingCount] = useState(0);
+  const [scheduledLoading, setScheduledLoading] = useState(false);
+  const [dispatchingDue, setDispatchingDue] = useState(false);
+  const sendFormRef = useRef<HTMLFormElement | null>(null);
   const [recentMsgsByConv, setRecentMsgsByConv] = useState<
     Record<string, { messages: RecentConversationMessage[]; source: 'db' | 'pancake' }>
   >({});
@@ -264,26 +286,106 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
     }
   };
 
-  const handleOpenSendModal = (lead: RemindLeadItem) => {
+  const loadScheduledQueue = useCallback(async () => {
+    setScheduledLoading(true);
+    try {
+      const res = await fetchScheduledMessages('all', 50);
+      setScheduledList(res.items || []);
+      setScheduledPendingCount(res.pending_count || 0);
+    } catch {
+      // ignore initial count fetch errors
+    } finally {
+      setScheduledLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchScheduledMessages('pending', 10)
+      .then(res => setScheduledPendingCount(res.pending_count || 0))
+      .catch(() => {});
+  }, []);
+
+  const handleOpenSendModal = useCallback((lead: RemindLeadItem) => {
     recentAbortRef.current?.abort();
     const rawName = (lead.name || '').trim();
     const isPlaceholder = !rawName || rawName === 'Khách hàng chưa đặt tên' || rawName === '(Khách hàng)';
+    const cachedMsgs = lead.conversation_id ? recentMsgsByConv[lead.conversation_id.trim()]?.messages : undefined;
+    const detected = detectCustomerPronoun({ name: isPlaceholder ? '' : rawName, messages: cachedMsgs });
     setSendLead(lead);
     setTemplateScope('remind');
     setTemplateSearch('');
     setSelectedTplId('');
-    setSendPronoun('Chị');
+    setSendPronoun(detected.pronoun);
+    setPronounHint(detected.reason);
+    setManualPronounOverride(false);
     setCustomerNameInput(isPlaceholder ? '' : rawName);
     setDraftMessage('');
     setSelectedImages([]);
     setAiInstruction('');
     setAiContextSummary('');
     setAiSuggestions([]);
+    setScheduleEnabled(false);
+    setScheduleAt(`${getVnTodayStr(1)}T08:30`);
     setSendError(null);
     setRecentMsgsError(null);
     setRecentMsgsLoading(false);
     loadTemplatesIfNeeded();
-  };
+  }, [recentMsgsByConv, loadTemplatesIfNeeded]);
+
+  // Tinh chỉnh ngôi xưng tự động sau khi tải xong 5 tin nhắn gần nhất (nếu Sale chưa tự bấm đổi)
+  useEffect(() => {
+    if (!sendLead || manualPronounOverride) return;
+    const cid = (sendLead.conversation_id || '').trim();
+    const entry = cid ? recentMsgsByConv[cid] : undefined;
+    if (!entry?.messages?.length) return;
+    const detected = detectCustomerPronoun({ name: customerNameInput || sendLead.name, messages: entry.messages });
+    if (detected.pronoun !== sendPronoun || detected.reason !== pronounHint) {
+      setSendPronoun(detected.pronoun);
+      setPronounHint(detected.reason);
+      if (selectedTemplate) {
+        setDraftMessage(applyPronounAndVars(selectedTemplate.content, detected.pronoun, customerNameInput));
+      }
+    }
+  }, [recentMsgsByConv, sendLead, manualPronounOverride, customerNameInput, selectedTemplate, sendPronoun, pronounHint]);
+
+  const currentSendLeadIndex = useMemo(() => {
+    if (!sendLead) return -1;
+    return items.findIndex(it => it.lead_id === sendLead.lead_id);
+  }, [sendLead, items]);
+
+  const handleNavigateSendLead = useCallback(
+    (delta: -1 | 1) => {
+      if (sending || currentSendLeadIndex < 0) return;
+      const nextIdx = currentSendLeadIndex + delta;
+      if (nextIdx >= 0 && nextIdx < items.length) {
+        handleOpenSendModal(items[nextIdx]);
+      }
+    },
+    [sending, currentSendLeadIndex, items, handleOpenSendModal]
+  );
+
+  // Phím tắt tăng tốc trong Modal gửi tin: Ctrl+Enter gửi/hẹn giờ, Alt+←/→ (hoặc ←/→ ngoài ô nhập) chuyển khách trước/sau
+  useEffect(() => {
+    if (!sendLead) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        sendFormRef.current?.requestSubmit();
+        return;
+      }
+      const tagName = (e.target as HTMLElement | null)?.tagName?.toLowerCase() || '';
+      const inEditable = tagName === 'input' || tagName === 'textarea' || tagName === 'select';
+      if ((e.altKey && e.key === 'ArrowLeft') || (!inEditable && e.key === 'ArrowLeft')) {
+        e.preventDefault();
+        handleNavigateSendLead(-1);
+      } else if ((e.altKey && e.key === 'ArrowRight') || (!inEditable && e.key === 'ArrowRight')) {
+        e.preventDefault();
+        handleNavigateSendLead(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sendLead, handleNavigateSendLead]);
 
   const handleCloseSendModal = () => {
     if (sending) return;
@@ -327,6 +429,8 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   };
 
   const handleChangeSendPronoun = (nextPronoun: CustomerPronoun) => {
+    setManualPronounOverride(true);
+    setPronounHint('Đã chọn thủ công');
     setSendPronoun(nextPronoun);
     if (selectedTemplate) {
       setDraftMessage(applyPronounAndVars(selectedTemplate.content, nextPronoun, customerNameInput));
@@ -346,6 +450,26 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
     setSending(true);
     setSendError(null);
     try {
+      if (scheduleEnabled) {
+        if (!scheduleAt.trim()) {
+          setSendError('Vui lòng chọn thời gian hẹn gửi.');
+          setSending(false);
+          return;
+        }
+        const res = await createScheduledMessage({
+          conversation_id: sendLead.conversation_id,
+          page_id: sendLead.page_id,
+          sdt: sendLead.phone_number || undefined,
+          message: draftMessage.trim(),
+          image_ids: selectedImages.map(img => img.id),
+          scheduled_at: scheduleAt.trim(),
+        });
+        setScheduledPendingCount(c => c + 1);
+        showAppToast(res.message || 'Đã lên lịch gửi tin nhắn!', 'success');
+        setSendLead(null);
+        return;
+      }
+
       const res = await executeCopilotAction({
         action_type: 'send_pancake_message',
         payload: {
@@ -556,7 +680,20 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
               : `Danh sách Chăm Sóc Lead (${tag})`}
           </h2>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setScheduledModalOpen(true);
+                void loadScheduledQueue();
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 transition-colors cursor-pointer"
+              title="Xem & quản lý danh sách tin nhắn 1-1 đang hẹn giờ gửi"
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>Tin hẹn giờ{scheduledPendingCount > 0 ? ` (${scheduledPendingCount})` : ''}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => handleFilterChange(setSortOrder, sortOrder === 'asc' ? 'desc' : 'asc')}
@@ -969,15 +1106,37 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleCloseSendModal}
-                  disabled={sending}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-navy hover:bg-slate-100 disabled:opacity-40 cursor-pointer shrink-0"
-                  aria-label="Đóng"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={sending || currentSendLeadIndex <= 0}
+                    onClick={() => handleNavigateSendLead(-1)}
+                    title="Khách trước (Alt + ←)"
+                    className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-eztech hover:bg-eztech-light disabled:opacity-35 cursor-pointer"
+                    aria-label="Khách trước"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sending || currentSendLeadIndex < 0 || currentSendLeadIndex >= items.length - 1}
+                    onClick={() => handleNavigateSendLead(1)}
+                    title="Khách tiếp theo (Alt + →)"
+                    className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-eztech hover:bg-eztech-light disabled:opacity-35 cursor-pointer"
+                    aria-label="Khách tiếp theo"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCloseSendModal}
+                    disabled={sending}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-navy hover:bg-slate-100 disabled:opacity-40 cursor-pointer shrink-0"
+                    aria-label="Đóng"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {/* Bước 1: Danh sách mẫu từ Kho tin nhắn Remind hoặc 5 tin nhắn cuối */}
@@ -1235,13 +1394,20 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                 )}
               </div>
 
-              {/* Bước 2: Ngôi xưng & Tên khách (tương tự Kho mẫu hiện tại) */}
-              <form onSubmit={handleSendSubmit} className="space-y-3">
+              {/* Bước 2: Ngôi xưng & Tên khách (tự đoán theo tên & lịch sử chat) */}
+              <form ref={sendFormRef} onSubmit={handleSendSubmit} className="space-y-3">
                 <div className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
                   <div className="space-y-1">
-                    <span className="block text-[11px] font-semibold text-slate-600">
-                      Ngôi xưng khách:
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="block text-[11px] font-semibold text-slate-600">
+                        Ngôi xưng khách:
+                      </span>
+                      {pronounHint && (
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-eztech-light text-eztech">
+                          {pronounHint}
+                        </span>
+                      )}
+                    </div>
                     <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-white border border-slate-200">
                       {PRONOUN_OPTIONS.map(p => (
                         <button
@@ -1391,6 +1557,56 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                   </div>
                 )}
 
+                {/* Tuỳ chọn hẹn giờ gửi tin 1-1 */}
+                <div className="p-2.5 rounded-xl bg-amber-50/55 border border-amber-200/80 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-navy cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={scheduleEnabled}
+                        onChange={e => setScheduleEnabled(e.target.checked)}
+                        className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                      />
+                      <CalendarClock className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Hẹn giờ gửi sau (tự gửi qua Pancake theo khung 08:00–21:45)</span>
+                    </label>
+                    <span className="text-[10.5px] text-slate-400 font-mono">
+                      Ctrl+Enter: {scheduleEnabled ? 'Hẹn gửi' : 'Gửi'} • Alt+←/→: Đổi khách
+                    </span>
+                  </div>
+                  {scheduleEnabled && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="datetime-local"
+                        value={scheduleAt}
+                        onChange={e => setScheduleAt(e.target.value)}
+                        className="px-2.5 py-1.5 text-xs font-mono bg-white border border-amber-300 rounded-lg text-navy"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setScheduleAt(`${getVnTodayStr(1)}T08:30`)}
+                        className="px-2 py-1 rounded-md text-[11px] font-semibold bg-white border border-amber-200 text-amber-800 hover:bg-amber-100 cursor-pointer"
+                      >
+                        08:30 sáng mai
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScheduleAt(`${getVnTodayStr(0)}T14:00`)}
+                        className="px-2 py-1 rounded-md text-[11px] font-semibold bg-white border border-amber-200 text-amber-800 hover:bg-amber-100 cursor-pointer"
+                      >
+                        14:00 hôm nay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScheduleAt(`${getVnTodayStr(0)}T20:00`)}
+                        className="px-2 py-1 rounded-md text-[11px] font-semibold bg-white border border-amber-200 text-amber-800 hover:bg-amber-100 cursor-pointer"
+                      >
+                        20:00 tối nay
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 {sendError && (
                   <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
                     {sendError}
@@ -1432,10 +1648,20 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
                     >
                       {sending ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : scheduleEnabled ? (
+                        <CalendarClock className="w-3.5 h-3.5" />
                       ) : (
                         <Send className="w-3.5 h-3.5" />
                       )}
-                      <span>{sending ? 'Đang gửi qua Pancake...' : 'Gửi tin nhắn ngay'}</span>
+                      <span>
+                        {sending
+                          ? scheduleEnabled
+                            ? 'Đang lưu lịch gửi...'
+                            : 'Đang gửi qua Pancake...'
+                          : scheduleEnabled
+                          ? 'Hẹn giờ gửi tin'
+                          : 'Gửi tin nhắn ngay'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -1443,6 +1669,131 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
             </>
           );
         })()}
+      </AccessibleModal>
+
+      {/* Modal quản lý danh sách Tin nhắn hẹn giờ 1-1 */}
+      <AccessibleModal
+        isOpen={scheduledModalOpen}
+        onClose={() => setScheduledModalOpen(false)}
+        labelledBy="scheduled-msgs-heading"
+        contentClassName="bg-white rounded-2xl border border-slate-200 shadow-card-hover w-full max-w-2xl p-5 space-y-4 max-h-[88vh] overflow-y-auto custom-scrollbar"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h4 id="scheduled-msgs-heading" className="text-sm font-bold text-navy flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-amber-600" />
+              <span>Hàng Đợi Tin Nhắn Hẹn Giờ 1-1 ({scheduledPendingCount} đang chờ)</span>
+            </h4>
+            <p className="text-[11px] text-slate-500">
+              Hệ thống tự đẩy các tin đến hạn mỗi 15 phút (08:00–21:45 T2–T7), hoặc bấm gửi ngay các tin đã đến giờ.
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={dispatchingDue}
+              onClick={async () => {
+                setDispatchingDue(true);
+                try {
+                  const res = await dispatchDueScheduledMessagesNow();
+                  showAppToast(`Đã kiểm tra ${res.checked} tin đến hạn: gửi ${res.sent}, lỗi ${res.failed}.`, 'success');
+                  await loadScheduledQueue();
+                } catch (err: any) {
+                  showAppToast(err?.response?.data?.detail || 'Không thể chạy gửi tin đến hạn.', 'error');
+                } finally {
+                  setDispatchingDue(false);
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-eztech-light text-eztech hover:bg-eztech-border/50 disabled:opacity-50 cursor-pointer"
+            >
+              {dispatchingDue ? 'Đang gửi...' : 'Gửi tin đến hạn ngay'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScheduledModalOpen(false)}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-navy hover:bg-slate-100 cursor-pointer"
+              aria-label="Đóng"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {scheduledLoading ? (
+          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+            <Loader2 className="w-4 h-4 animate-spin text-eztech" />
+            <span>Đang tải danh sách lịch gửi...</span>
+          </div>
+        ) : scheduledList.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+            Chưa có tin nhắn hẹn giờ nào. Mở hộp gửi tin của 1 khách và tick &ldquo;Hẹn giờ gửi sau&rdquo; để lên lịch.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {scheduledList.map(item => (
+              <div
+                key={item.id}
+                className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="font-bold text-navy">{item.customer_name || item.phone_number || item.conversation_id}</span>
+                    {item.phone_number && <span className="font-mono text-[11px] text-eztech">{item.phone_number}</span>}
+                    <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10.5px] text-slate-600">
+                      {item.page_name}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10.5px] font-semibold ${
+                        item.status === 'pending'
+                          ? 'bg-amber-100 text-amber-800'
+                          : item.status === 'sent'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : item.status === 'failed'
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {item.status === 'pending'
+                        ? `Hẹn lúc ${item.scheduled_at}`
+                        : item.status === 'sent'
+                        ? `Đã gửi ${item.sent_at || ''}`
+                        : item.status === 'failed'
+                        ? 'Thất bại'
+                        : 'Đã hủy'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-700 whitespace-pre-wrap line-clamp-2">{item.message_text || '(Chỉ gửi ảnh)'}</p>
+                  {item.image_ids?.length > 0 && (
+                    <span className="inline-block text-[10.5px] text-amber-700 font-medium">
+                      + Đính kèm {item.image_ids.length} ảnh
+                    </span>
+                  )}
+                  {item.error_message && (
+                    <p className="text-[11px] text-rose-600">{item.error_message}</p>
+                  )}
+                </div>
+                {item.status === 'pending' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await cancelScheduledMessage(item.id);
+                        showAppToast('Đã hủy lịch gửi tin nhắn.', 'success');
+                        await loadScheduledQueue();
+                      } catch (err: any) {
+                        showAppToast(err?.response?.data?.detail || 'Không thể hủy lịch gửi.', 'error');
+                      }
+                    }}
+                    className="shrink-0 p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 border border-rose-200 cursor-pointer"
+                    title="Hủy lịch gửi này"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </AccessibleModal>
     </div>
   );

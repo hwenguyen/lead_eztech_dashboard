@@ -13,6 +13,7 @@ import {
   Loader2,
   ArrowRight,
   Image as ImageIcon,
+  CalendarClock,
 } from 'lucide-react';
 import {
   sendCopilotChat,
@@ -22,12 +23,15 @@ import {
   fetchMessageTemplates,
   suggestCopilotReply,
   getTemplateImageUrl,
+  createScheduledMessage,
   type CopilotProposedAction,
   type CopilotConversationOption,
   type CopilotReplySuggestion,
   type MessageTemplateItem,
   type TemplateImageMeta,
 } from '../services/api';
+import { getVnTodayStr } from '../utils/format';
+import { detectCustomerPronoun } from '../utils/pronoun';
 import {
   applyPronounAndVars,
   PRONOUN_OPTIONS,
@@ -133,14 +137,17 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
   const [selectedConvId, setSelectedConvId] = useState('');
   const [sendTemplates, setSendTemplates] = useState<MessageTemplateItem[]>([]);
   const [selectedTplId, setSelectedTplId] = useState('');
-  const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Chị');
+  const [sendPronoun, setSendPronoun] = useState<CustomerPronoun>('Anh/Chị');
   const [sendMessage, setSendMessage] = useState('');
   const [sendImages, setSendImages] = useState<TemplateImageMeta[]>([]);
   const [sendingDirect, setSendingDirect] = useState(false);
+  const [sendScheduleEnabled, setSendScheduleEnabled] = useState(false);
+  const [sendScheduleAt, setSendScheduleAt] = useState(() => `${getVnTodayStr(1)}T08:30`);
   const [aiSuggestLoading, setAiSuggestLoading] = useState(false);
   const [aiInstruction, setAiInstruction] = useState('');
   const [aiContextSummary, setAiContextSummary] = useState('');
   const [aiSuggestions, setAiSuggestions] = useState<CopilotReplySuggestion[]>([]);
+  const directSendFormRef = useRef<HTMLFormElement | null>(null);
 
   const handleCopy = async (text: string, id: string) => {
     try {
@@ -228,8 +235,14 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
       const res = await lookupCopilotConversations(rawPhone);
       setConvOptions(res.conversations || []);
       setSelectedConvId(res.conversations?.[0]?.conversation_id || '');
+      const resolvedName = res.student_name || res.conversations?.[0]?.customer_name || '';
       setLookupStudentName(res.student_name || '');
       setLookupLop(res.lop || '');
+      const detected = detectCustomerPronoun({ name: resolvedName });
+      setSendPronoun(detected.pronoun);
+      if (selectedTplId) {
+        applySelectedTemplate(selectedTplId, detected.pronoun, resolvedName, false);
+      }
       setAiContextSummary('');
       setAiSuggestions([]);
       setLookupError(res.error || (res.conversations?.length ? '' : 'Chưa tìm thấy hội thoại Pancake của SĐT này.'));
@@ -282,6 +295,23 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
     if (!chosenConv || (!sendMessage.trim() && sendImages.length === 0) || sendingDirect) return;
     setSendingDirect(true);
     try {
+      if (sendScheduleEnabled) {
+        const res = await createScheduledMessage({
+          conversation_id: chosenConv.conversation_id,
+          page_id: chosenConv.page_id,
+          sdt: chosenConv.phone || sendPhone.trim(),
+          message: sendMessage.trim(),
+          image_ids: sendImages.map((img) => img.id),
+          scheduled_at: sendScheduleAt,
+        });
+        showAppToast(res.message || 'Đã hẹn giờ gửi tin nhắn!', 'success');
+        setSendMessage('');
+        setSendImages([]);
+        setSelectedTplId('');
+        setSendScheduleEnabled(false);
+        return;
+      }
+
       const res = await executeCopilotAction({
         action_type: 'send_pancake_message',
         payload: {
@@ -520,6 +550,7 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
           {/* Nội dung: chế độ Nhắn tin (SĐT + Page + Tin nhắn mẫu/Nội dung) hoặc Chat AI */}
           {panelMode === 'send' ? (
             <form
+              ref={directSendFormRef}
               onSubmit={handleDirectSend}
               className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3 custom-scrollbar"
             >
@@ -720,9 +751,45 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                   required={sendImages.length === 0}
                   value={sendMessage}
                   onChange={(e) => setSendMessage(e.target.value)}
-                  placeholder="Nhập nội dung tin nhắn gửi tới khách..."
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      directSendFormRef.current?.requestSubmit();
+                    }
+                  }}
+                  placeholder="Nhập nội dung tin nhắn gửi tới khách (Ctrl+Enter để gửi nhanh)..."
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
                 />
+
+                <div className="p-2 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-1.5">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-navy cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={sendScheduleEnabled}
+                      onChange={(e) => setSendScheduleEnabled(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-600"
+                    />
+                    <CalendarClock className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Hẹn giờ gửi sau</span>
+                  </label>
+                  {sendScheduleEnabled && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="datetime-local"
+                        value={sendScheduleAt}
+                        onChange={(e) => setSendScheduleAt(e.target.value)}
+                        className="flex-1 min-w-[140px] px-2 py-1 text-[11px] font-mono bg-white border border-amber-300 rounded-lg text-navy"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setSendScheduleAt(`${getVnTodayStr(1)}T08:30`)}
+                        className="px-2 py-1 rounded text-[10px] font-semibold bg-white border border-amber-200 text-amber-800 hover:bg-amber-100 cursor-pointer"
+                      >
+                        08:30 mai
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 {sendImages.length > 0 && (
                   <div className="p-2 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
@@ -763,8 +830,22 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
                 disabled={sendingDirect || !selectedConvId || (!sendMessage.trim() && sendImages.length === 0)}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl gradient-brand text-white text-xs font-semibold shadow-sm hover:opacity-95 disabled:opacity-45 cursor-pointer"
               >
-                {sendingDirect ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                <span>{sendingDirect ? 'Đang gửi qua Pancake...' : 'Gửi tin nhắn ngay'}</span>
+                {sendingDirect ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : sendScheduleEnabled ? (
+                  <CalendarClock className="w-3.5 h-3.5" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {sendingDirect
+                    ? sendScheduleEnabled
+                      ? 'Đang lưu lịch gửi...'
+                      : 'Đang gửi qua Pancake...'
+                    : sendScheduleEnabled
+                    ? 'Hẹn giờ gửi tin (Ctrl+Enter)'
+                    : 'Gửi tin nhắn ngay (Ctrl+Enter)'}
+                </span>
               </button>
             </form>
           ) : (

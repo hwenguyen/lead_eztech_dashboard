@@ -39,6 +39,7 @@ import {
   clearClientApiCache,
   fetchMessageTemplates,
   fetchTemplateImageAsBase64,
+  resolveBroadcastPhones,
   type MessageTemplateItem,
   type TemplateImageMeta,
   type BroadcastOptions,
@@ -47,7 +48,8 @@ import {
   type BroadcastHistoryItem,
   type BroadcastStatusResponse,
   type TokenStatusResponse,
-  type BroadcastImageItem
+  type BroadcastImageItem,
+  type ResolveBroadcastPhonesResponse
 } from '../services/api';
 import { getVnTodayStr, toSafeHttpUrl } from '../utils/format';
 import { showAppToast } from '../utils/toast';
@@ -159,6 +161,13 @@ export const BulkMessengerDashboard: React.FC = () => {
   const [totalMatching, setTotalMatching] = useState<number>(0);
   const [loadingPreview, setLoadingPreview] = useState<boolean>(false);
   const [hasPreviewed, setHasPreviewed] = useState<boolean>(false);
+
+  // Paste-List Quick Sender (Dán cột SĐT từ Excel / Google Sheet)
+  const [showPastePhones, setShowPastePhones] = useState<boolean>(false);
+  const [pastePhonesText, setPastePhonesText] = useState<string>('');
+  const [pastePreferredPage, setPastePreferredPage] = useState<string>('zalo_first');
+  const [resolvingPhones, setResolvingPhones] = useState<boolean>(false);
+  const [pasteResult, setPasteResult] = useState<ResolveBroadcastPhonesResponse | null>(null);
 
   // Active Broadcast Execution State
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
@@ -650,6 +659,38 @@ export const BulkMessengerDashboard: React.FC = () => {
     }, 50);
   };
 
+  const handleResolvePastedPhones = async () => {
+    if (!pastePhonesText.trim() || resolvingPhones) return;
+    setResolvingPhones(true);
+    setPasteResult(null);
+    try {
+      const res = await resolveBroadcastPhones({
+        raw_text: pastePhonesText,
+        preferred_page: pastePreferredPage,
+        allow_fallback: true,
+        template: template,
+      });
+      setPasteResult(res);
+      setOriginalRecipients(res.recipients);
+      setPreviewRecipients(res.recipients);
+      setPreviewDisplayLimit(PREVIEW_PAGE_CHUNK);
+      setSelectedConvIds(new Set());
+      setIsCustomListApplied(true);
+      setTotalMatching(res.matched_count);
+      setHasPreviewed(true);
+      // Khi gửi theo danh sách SĐT chủ động dán tay (Workshop / Lớp học), tắt tự bỏ qua học viên cũ để không sót người
+      setExcludeStudents(false);
+      showAppToast(
+        `Đã khớp ${res.matched_count}/${res.total_input_phones} SĐT sang hội thoại Pancake!`,
+        res.matched_count > 0 ? 'success' : 'info'
+      );
+    } catch (err: any) {
+      showAppToast(err?.response?.data?.detail || 'Không thể khớp danh sách SĐT.', 'error');
+    } finally {
+      setResolvingPhones(false);
+    }
+  };
+
   // Gọi xem trước danh sách (Preview)
   const handlePreview = async () => {
     setLoadingPreview(true);
@@ -1111,23 +1152,107 @@ export const BulkMessengerDashboard: React.FC = () => {
             <div className="lg:col-span-7 space-y-5">
               {/* KHỐI 1: BỘ LỌC KHÁCH HÀNG */}
               <div className="bg-white rounded-2xl border border-[#E5E7EB] p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
                   <div className="flex items-center gap-2">
                     <Filter className="w-4 h-4 text-indigo-600" />
                     <h3 className="text-sm font-bold text-navy">
                       1. Bộ lọc khách hàng chính xác
                     </h3>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => loadOptions(undefined, true)}
-                    disabled={loadingOptions}
-                    className="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingOptions ? 'animate-spin' : ''}`} />
-                    <span>Làm mới bộ lọc</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowPastePhones((v) => !v)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        showPastePhones
+                          ? 'bg-eztech text-white border-eztech'
+                          : 'bg-eztech-light/70 text-eztech border-eztech-border hover:bg-eztech-light'
+                      }`}
+                    >
+                      {showPastePhones ? 'Đóng dán SĐT' : '📋 Dán list SĐT Excel'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => loadOptions(undefined, true)}
+                      disabled={loadingOptions}
+                      className="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingOptions ? 'animate-spin' : ''}`} />
+                      <span>Làm mới bộ lọc</span>
+                    </button>
+                  </div>
                 </div>
+
+                {/* Khối dán nhanh danh sách SĐT từ Excel / Google Sheet (Workshop / Lớp học) */}
+                {showPastePhones && (
+                  <div className="p-3.5 rounded-xl bg-eztech-light/45 border border-eztech-border space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-navy">
+                          Gửi nhanh theo danh sách SĐT dán từ Excel / Google Sheet
+                        </div>
+                        <p className="text-[11px] text-slate-600">
+                          Dán cột SĐT (10–300 số, tự chuẩn hóa thiếu số 0 / +84) để khớp hội thoại Pancake mà không cần gắn Tag.
+                        </p>
+                      </div>
+                      <select
+                        aria-label="Kênh ưu tiên khớp hội thoại"
+                        value={pastePreferredPage}
+                        onChange={(e) => setPastePreferredPage(e.target.value)}
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-lg text-navy"
+                      >
+                        <option value="zalo_first">Ưu tiên Zalo cá nhân</option>
+                        <option value="recent">Hội thoại tương tác gần nhất</option>
+                        {(options?.pages || []).map((pg) => (
+                          <option key={pg} value={pg}>
+                            Ưu tiên: {pg}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <textarea
+                      rows={4}
+                      value={pastePhonesText}
+                      onChange={(e) => setPastePhonesText(e.target.value)}
+                      placeholder={'Dán cột SĐT từ Excel/Sheet vào đây (mỗi dòng 1 số hoặc cách dấu phẩy)...\n0912345678\n987654321'}
+                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500">
+                        Sau khi khớp, danh sách sẽ đổ thẳng xuống mục Xem trước để bạn gửi (kèm mẫu chữ &amp; ảnh).
+                      </span>
+                      <button
+                        type="button"
+                        disabled={resolvingPhones || !pastePhonesText.trim()}
+                        onClick={handleResolvePastedPhones}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg gradient-brand text-white text-xs font-semibold shadow-xs hover:opacity-95 disabled:opacity-45 cursor-pointer"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        <span>{resolvingPhones ? 'Đang khớp Pancake...' : 'Khớp hội thoại & Nạp danh sách'}</span>
+                      </button>
+                    </div>
+                    {pasteResult && (
+                      <div className="p-2.5 rounded-lg bg-white border border-slate-200 text-xs space-y-1">
+                        <div className="flex flex-wrap items-center gap-3 font-semibold">
+                          <span className="text-emerald-700">
+                            ✓ Khớp: {pasteResult.matched_count}/{pasteResult.total_input_phones} SĐT
+                          </span>
+                          <span className="text-eztech">Zalo: {pasteResult.zalo_count}</span>
+                          {pasteResult.unmatched_phones.length > 0 && (
+                            <span className="text-rose-600">
+                              Chưa thấy trên Pancake: {pasteResult.unmatched_phones.length} số
+                            </span>
+                          )}
+                        </div>
+                        {pasteResult.unmatched_phones.length > 0 && (
+                          <div className="text-[11px] text-slate-500 font-mono break-all">
+                            SĐT chưa khớp: {pasteResult.unmatched_phones.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   {/* 1. Tên chiến dịch */}

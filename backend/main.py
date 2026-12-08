@@ -93,6 +93,7 @@ from backend.data_export import router as data_export_router, clear_data_export_
 from backend.btvn_router import router as btvn_router
 from backend.bulletin import router as bulletin_router
 from backend.class_list import router as class_list_router
+from backend.scheduled_messages import router as scheduled_messages_router
 
 app = FastAPI(title="Pancake Lead Reporting API")
 app.include_router(auth_router)
@@ -109,6 +110,7 @@ app.include_router(message_templates_router)
 app.include_router(data_export_router, dependencies=[Depends(require_tab_access("data_export"))])
 app.include_router(btvn_router, dependencies=[Depends(require_tab_access("btvn_grader"))])
 app.include_router(bulletin_router)
+app.include_router(scheduled_messages_router)
 
 # Cấu hình CORS: Bắt buộc dùng danh sách ALLOWED_ORIGINS cụ thể (không bao giờ mở wildcard '*')
 allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "").strip()

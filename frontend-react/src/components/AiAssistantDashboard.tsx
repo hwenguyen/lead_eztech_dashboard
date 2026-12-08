@@ -33,6 +33,7 @@ import {
   type AiAssistantProfile,
   type AiDocumentItem,
 } from '../services/api';
+import { AiInsightsPanels } from './AiInsightsPanels';
 import { getEffectivePermissions } from '../config/permissions';
 import { copyToClipboard, toSafeHttpUrl } from '../utils/format';
 
@@ -215,6 +216,7 @@ export const AiAssistantDashboard: React.FC = () => {
   const isAdmin = getEffectivePermissions(getStoredAuth()?.user).isAdmin;
   const [assistants, setAssistants] = useState<AiAssistantProfile[]>([]);
   const [selectedAssistantId, setSelectedAssistantId] = useState<AssistantId>('sale');
+  const [insightMode, setInsightMode] = useState<'winning' | 'content' | null>(null);
   const [documents, setDocuments] = useState<AiDocumentItem[]>([]);
 
   const [chatHistories, setChatHistories] = useState<Record<string, ChatTurn[]>>({
@@ -507,7 +509,7 @@ export const AiAssistantDashboard: React.FC = () => {
             className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 overflow-x-auto max-w-full"
           >
             {tabItems.map((ast) => {
-              const selected = selectedAssistantId === ast.id;
+              const selected = !insightMode && selectedAssistantId === ast.id;
               return (
                 <button
                   key={ast.id}
@@ -516,6 +518,7 @@ export const AiAssistantDashboard: React.FC = () => {
                   role="tab"
                   aria-selected={selected}
                   onClick={() => {
+                    setInsightMode(null);
                     setSelectedAssistantId(ast.id as AssistantId);
                     setDocCategory(ast.id);
                     setSampleSeed(Math.random());
@@ -533,6 +536,32 @@ export const AiAssistantDashboard: React.FC = () => {
                 </button>
               );
             })}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={insightMode === 'winning'}
+              onClick={() => setInsightMode('winning')}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-all duration-200 cursor-pointer ${
+                insightMode === 'winning'
+                  ? 'gradient-brand text-white shadow-sm'
+                  : 'text-slate-600 hover:text-navy hover:bg-white'
+              }`}
+            >
+              <span>🏆 Mẫu chốt Top Sale</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={insightMode === 'content'}
+              onClick={() => setInsightMode('content')}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-all duration-200 cursor-pointer ${
+                insightMode === 'content'
+                  ? 'gradient-brand text-white shadow-sm'
+                  : 'text-slate-600 hover:text-navy hover:bg-white'
+              }`}
+            >
+              <span>🎬 Ý tưởng Content</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-2">
@@ -864,7 +893,10 @@ export const AiAssistantDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Khung Chat chính */}
+      {/* Khung Chat chính hoặc AI Insights (Winning Patterns / Content Idea Miner) */}
+      {insightMode ? (
+        <AiInsightsPanels mode={insightMode} />
+      ) : (
       <div
         role="tabpanel"
         aria-labelledby={`tab-ai-${selectedAssistantId}`}
@@ -1118,6 +1150,7 @@ export const AiAssistantDashboard: React.FC = () => {
           </div>
         </form>
       </div>
+      )}
     </div>
   );
 };

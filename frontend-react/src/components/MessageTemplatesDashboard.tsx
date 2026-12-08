@@ -666,7 +666,13 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
               rows={6}
               value={formContent}
               onChange={(e) => setFormContent(e.target.value)}
-              placeholder="Nhập nội dung tin nhắn (hỗ trợ {gender_title}, {name} và Spintax {Dạ chào|Em chào})..."
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder="Nhập nội dung tin nhắn (hỗ trợ {gender_title}, {name} và Spintax {Dạ chào|Em chào} — Ctrl+Enter để lưu)..."
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed"
             />
           </div>
@@ -815,6 +821,12 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
             rows={9}
             value={copyDraftText}
             onChange={(e) => setCopyDraftText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void handleConfirmCopy();
+              }
+            }}
             className="w-full px-3.5 py-2.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-eztech text-navy leading-relaxed custom-scrollbar"
           />
         </div>

@@ -2984,3 +2984,369 @@ def start_daily_review_worker_if_enabled():
     t.start()
 
 
+# ───────────────────────── AI Sales Winning Patterns & Content Idea Miner ─────────────────────────
+
+_AI_INSIGHTS_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_AI_INSIGHTS_TTL = 1800.0  # 30 phút
+
+
+class WinningPatternsRequest(BaseModel):
+    days: int = Field(default=30, ge=7, le=120)
+    limit_deals: int = Field(default=12, ge=3, le=20)
+    force: bool = False
+
+
+class ContentIdeasRequest(BaseModel):
+    days: int = Field(default=7, ge=3, le=60)
+    channel: str = Field(default="all")  # all | tiktok | facebook
+    force: bool = False
+
+
+def _mask_phone_numbers(text: str) -> str:
+    return re.sub(r"(?:\+?84|0)\d[\d\s\.\-]{7,11}\d", "[SĐT]", text or "")
+
+
+@router.post("/insights/winning-patterns")
+def analyze_winning_patterns(
+    req: WinningPatternsRequest,
+    current_user: AppUser = Depends(require_tab_access("ai_assistant")),
+    db: Session = Depends(get_db),
+):
+    """Phân tích hội thoại của các Deal Win thành công gần đây để rút ra mẫu câu chốt Top Sale."""
+    cache_key = f"win_{req.days}_{req.limit_deals}"
+    now_ts = time.time()
+    if not req.force:
+        with _CACHE_LOCK:
+            cached = _AI_INSIGHTS_CACHE.get(cache_key)
+            if cached and (now_ts - cached[0]) < _AI_INSIGHTS_TTL:
+                return {**cached[1], "cached": True}
+
+    now_vn = get_vn_now()
+    since_dt = now_vn - timedelta(days=req.days)
+    dw_rows = (
+        db.query(DealWin)
+        .options(defer(DealWin.raw_data))
+        .filter(
+            DealWin.timestamp >= since_dt,
+            DealWin.is_student == True,
+            DealWin.phone_number.isnot(None),
+            DealWin.phone_number != "",
+        )
+        .order_by(desc(DealWin.timestamp))
+        .limit(80)
+        .all()
+    )
+
+    if not dw_rows:
+        return {
+            "summary": f"Chưa có Deal Win học viên nào trong {req.days} ngày gần nhất để phân tích.",
+            "analyzed_deals": 0,
+            "top_sales": [],
+            "patterns": [],
+            "suggested_templates": [],
+            "days": req.days,
+            "model": "",
+            "cached": False,
+        }
+
+    sale_counter: Counter = Counter()
+    phones: List[str] = []
+    dw_by_phone: Dict[str, DealWin] = {}
+    for dw in dw_rows:
+        norm_p = normalize_phone(dw.phone_number)
+        if norm_p and norm_p not in dw_by_phone:
+            dw_by_phone[norm_p] = dw
+            phones.append(norm_p)
+        care_name = (dw.care_by or "").strip()
+        if care_name and care_name != "Chưa phân công":
+            for s in care_name.split(","):
+                if s.strip():
+                    sale_counter[s.strip()] += 1
+
+    conv_pairs = (
+        db.query(FactLeadActivity.conversation_id, DimLead.phone_number, DimLead.page_id, FactLeadActivity.assigned_users)
+        .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+        .filter(DimLead.phone_number.in_(phones), ~FactLeadActivity.conversation_id.like("pzl_g_%"))
+        .order_by(desc(FactLeadActivity.contacted_at))
+        .limit(req.limit_deals * 3)
+        .all()
+    )
+
+    # Chọn tối đa 1 hội thoại đại diện / 1 SĐT Deal Win
+    picked_convs: List[Tuple[str, str, str, str]] = []
+    seen_phones: Set[str] = set()
+    for cid, ph, pg, emp in conv_pairs:
+        if not cid or not ph or ph in seen_phones:
+            continue
+        seen_phones.add(ph)
+        picked_convs.append((cid, ph, pg, emp or ""))
+        if len(picked_convs) >= req.limit_deals:
+            break
+
+    cids = [x[0] for x in picked_convs]
+    raw_rows = (
+        db.query(RawConversation.pancake_id, RawConversation.payload["messages"])
+        .filter(RawConversation.pancake_id.in_(cids))
+        .all()
+        if cids
+        else []
+    )
+    msgs_by_cid = {cid: m for cid, m in raw_rows}
+
+    transcript_blocks: List[str] = []
+    analyzed_count = 0
+    for cid, ph, pg, emp in picked_convs:
+        raw_msgs = msgs_by_cid.get(cid)
+        if not raw_msgs:
+            continue
+        lines, total_cnt = _format_chat_messages_for_context(raw_msgs, max_chars=1350, max_head=4, max_tail=10)
+        if len(lines) < 2:
+            continue
+        analyzed_count += 1
+        dw = dw_by_phone.get(ph)
+        sale_lbl = (dw.care_by if dw and dw.care_by else emp) or "Sale EzTech"
+        pg_lbl = resolve_canonical_page_name(pg, fallback=pg or "Khác")
+        masked = [_mask_phone_numbers(ln) for ln in lines]
+        transcript_blocks.append(
+            f"### Deal #{analyzed_count} | Sale: {sale_lbl} | Kênh: {pg_lbl} ({total_cnt} tin)\n"
+            + "\n".join(masked)
+        )
+
+    if not transcript_blocks:
+        return {
+            "summary": f"Tìm thấy {len(dw_rows)} Deal Win trong {req.days} ngày nhưng chưa đủ lịch sử tin nhắn chi tiết để phân tích.",
+            "analyzed_deals": 0,
+            "top_sales": [{"name": n, "count": c} for n, c in sale_counter.most_common(5)],
+            "patterns": [],
+            "suggested_templates": [],
+            "days": req.days,
+            "model": "",
+            "cached": False,
+        }
+
+    system_prompt = """Bạn là Giám đốc Đào tạo Sales tại EzTech (đào tạo Power BI, Power Query, Excel & AI cho dân Kế toán - Tài chính).
+Hãy phân tích các đoạn hội thoại thật của các Deal Win đã chốt thành công dưới đây để rút ra:
+1. Các kỹ thuật mở lời, khai thác nỗi đau, xử lý từ chối (giá, thời gian, trình độ) và chốt học phí hiệu quả nhất của Top Sale.
+2. Đề xuất 3–4 mẫu tin nhắn thực chiến hoàn chỉnh (có sẵn `{gender_title}`, `{gender_title_lower}`, `{name}` để nhân sự bấm lưu thẳng vào Kho tin nhắn mẫu).
+
+BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown):
+{
+  "summary": "Tóm tắt 2-3 câu điểm chung giúp các ca này chốt thành công.",
+  "patterns": [
+    {
+      "stage": "Tên giai đoạn (VD: Mở lời khai thác / Xử lý chê đắt / Chốt chia đợt)",
+      "why_it_works": "Phân tích ngắn gọn vì sao cách nói này hiệu quả",
+      "example_quote": "Trích dẫn ngắn (đã ẩn thông tin nhạy cảm) cách Sale đã nhắn"
+    }
+  ],
+  "suggested_templates": [
+    {
+      "title": "Tên mẫu ngắn gọn (VD: Top Sale — Xử lý khách bận chưa sắp xếp được lịch)",
+      "category": "Tư vấn / Khai thác | Remind Lead | Ưu đãi / Khai giảng | Nhắc học phí / Công nợ",
+      "content": "Nội dung tin nhắn hoàn chỉnh tiếng Việt, tự nhiên, dùng {gender_title} {name} và {gender_title_lower}."
+    }
+  ]
+}"""
+
+    user_prompt = (
+        f"Kỳ phân tích: {req.days} ngày gần nhất ({analyzed_count} hội thoại Deal Win thành công).\n"
+        f"Top Sale trong kỳ: {', '.join(f'{n} ({c} deal)' for n, c in sale_counter.most_common(5))}.\n\n"
+        + "\n\n".join(transcript_blocks)[:16500]
+    )
+
+    api_key = get_gemini_api_key(db)
+    raw_reply, model_used, _ = call_gemini_generate(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        history=[],
+        api_key=api_key,
+        temperature=0.3,
+    )
+    parsed = _extract_json_candidate(raw_reply) or {}
+    patterns = parsed.get("patterns") if isinstance(parsed.get("patterns"), list) else []
+    suggested_tpls = parsed.get("suggested_templates") if isinstance(parsed.get("suggested_templates"), list) else []
+
+    result = {
+        "summary": str(parsed.get("summary") or raw_reply[:500]).strip(),
+        "analyzed_deals": analyzed_count,
+        "top_sales": [{"name": n, "count": c} for n, c in sale_counter.most_common(5)],
+        "patterns": [
+            {
+                "stage": str(p.get("stage") or "Kỹ thuật chốt").strip(),
+                "why_it_works": str(p.get("why_it_works") or "").strip(),
+                "example_quote": str(p.get("example_quote") or "").strip(),
+            }
+            for p in patterns[:6]
+            if isinstance(p, dict)
+        ],
+        "suggested_templates": [
+            {
+                "title": str(t.get("title") or "Mẫu câu Top Sale").strip()[:150],
+                "category": str(t.get("category") or "Tư vấn / Khai thác").strip(),
+                "content": str(t.get("content") or "").strip(),
+            }
+            for t in suggested_tpls[:5]
+            if isinstance(t, dict) and str(t.get("content") or "").strip()
+        ],
+        "days": req.days,
+        "model": model_used,
+        "cached": False,
+    }
+    with _CACHE_LOCK:
+        _AI_INSIGHTS_CACHE[cache_key] = (time.time(), result)
+    return result
+
+
+@router.post("/insights/content-ideas")
+def mine_content_ideas(
+    req: ContentIdeasRequest,
+    current_user: AppUser = Depends(require_tab_access("ai_assistant")),
+    db: Session = Depends(get_db),
+):
+    """Quét tin nhắn & bình luận khách hàng gần đây để đào Top 5 nỗi đau + Ý tưởng Video TikTok & Bài Facebook."""
+    ch = (req.channel or "all").strip().lower()
+    if ch not in ("all", "tiktok", "facebook"):
+        ch = "all"
+    cache_key = f"content_{req.days}_{ch}"
+    now_ts = time.time()
+    if not req.force:
+        with _CACHE_LOCK:
+            cached = _AI_INSIGHTS_CACHE.get(cache_key)
+            if cached and (now_ts - cached[0]) < _AI_INSIGHTS_TTL:
+                return {**cached[1], "cached": True}
+
+    now_vn = get_vn_now()
+    since_dt = now_vn - timedelta(days=req.days)
+
+    # 1. Lấy mẫu bình luận khách hàng (bảng comments)
+    cmt_q = db.query(Comment.page_name, Comment.message).filter(
+        Comment.inserted_at >= since_dt,
+        Comment.message.isnot(None),
+        Comment.message != "",
+    )
+    if ch == "tiktok":
+        cmt_q = cmt_q.filter(or_(Comment.page_id.ilike("tt_%"), Comment.page_name.ilike("%tiktok%"), Comment.page_name.ilike("%kế toán%")))
+    elif ch == "facebook":
+        cmt_q = cmt_q.filter(~Comment.page_id.ilike("tt_%"))
+
+    cmt_rows = cmt_q.order_by(desc(Comment.inserted_at)).limit(65).all()
+    comment_lines: List[str] = []
+    seen_cmt: Set[str] = set()
+    for pg_name, msg in cmt_rows:
+        clean = _mask_phone_numbers(re.sub(r"\s+", " ", str(msg or "")).strip())
+        if len(clean) < 6 or clean.lower() in seen_cmt:
+            continue
+        seen_cmt.add(clean.lower())
+        comment_lines.append(f"- [{pg_name or 'Comment'}] {clean[:220]}")
+
+    # 2. Lấy mẫu tin nhắn Inbox khách hàng (tái sử dụng helper chuẩn của ai_rag)
+    inbox_sample = _collect_recent_customer_messages_sample(db, now_vn, limit_convs=28)
+
+    if not comment_lines and not inbox_sample:
+        return {
+            "summary": f"Chưa có đủ tin nhắn/bình luận khách hàng trong {req.days} ngày gần nhất.",
+            "sample_comments_count": 0,
+            "pain_points": [],
+            "tiktok_ideas": [],
+            "facebook_ideas": [],
+            "days": req.days,
+            "channel": ch,
+            "model": "",
+            "cached": False,
+        }
+
+    system_prompt = """Bạn là Content Strategist chuyên sâu cho kênh TikTok & Facebook của EzTech (đối tượng: Kế toán, Kế toán trưởng, Tài chính, Nhân sự làm Excel/Power Query/Power BI/AI).
+Dựa trên các bình luận & tin nhắn THẬT của khách hàng trong tuần, hãy:
+1. Gom thành **Top 5 nỗi đau / câu hỏi xuất hiện nhiều nhất** của khách hàng.
+2. Từ 5 nỗi đau đó, đề xuất **5 Ý tưởng Video TikTok ngắn (30–60s)** có câu Hook 3 giây cực hút.
+3. Đề xuất **5 Ý tưởng Bài viết Facebook** (Case study, Chia sẻ file/prompt, So sánh trước-sau, Q&A) kéo bình luận & inbox.
+
+BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown):
+{
+  "summary": "Nhận định ngắn 2 câu về xu hướng quan tâm nổi bật của khách hàng kỳ này.",
+  "pain_points": [
+    {
+      "topic": "Tên ngắn nỗi đau / câu hỏi (VD: Sợ đối chiếu hàng chục file sao kê & NKC thủ công)",
+      "frequency_note": "Mức độ xuất hiện (VD: Rất phổ biến ở nhóm KTTH)",
+      "sample_questions": ["Câu hỏi thực tế 1", "Câu hỏi thực tế 2"]
+    }
+  ],
+  "tiktok_ideas": [
+    {
+      "hook": "Câu mở đầu 3 giây đầu tiên gây chú ý",
+      "angle": "Góc khai thác / minh họa màn hình",
+      "outline": ["Bước 1...", "Bước 2...", "Bước 3..."],
+      "cta": "Lời kêu gọi bình luận / nhận tài liệu"
+    }
+  ],
+  "facebook_ideas": [
+    {
+      "headline": "Tiêu đề bài viết thu hút",
+      "format": "Case Study | Infographic | Chia sẻ File/Prompt | Q&A",
+      "outline": ["Ý chính 1...", "Ý chính 2...", "Ý chính 3..."],
+      "cta": "CTA kéo inbox / SĐT"
+    }
+  ]
+}"""
+
+    user_prompt = (
+        f"Kỳ quét: {req.days} ngày gần nhất | Kênh: {ch}\n\n"
+        f"[MẪU BÌNH LUẬN KHÁCH HÀNG ({len(comment_lines)} dòng)]\n"
+        + ("\n".join(comment_lines[:55]) if comment_lines else "(Không có bình luận mới)")
+        + f"\n\n[MẪU TIN NHẮN INBOX KHÁCH HÀNG]\n"
+        + (inbox_sample[:9000] if inbox_sample else "(Không có tin nhắn mẫu)")
+    )
+
+    api_key = get_gemini_api_key(db)
+    raw_reply, model_used, _ = call_gemini_generate(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        history=[],
+        api_key=api_key,
+        temperature=0.45,
+    )
+    parsed = _extract_json_candidate(raw_reply) or {}
+
+    result = {
+        "summary": str(parsed.get("summary") or raw_reply[:500]).strip(),
+        "sample_comments_count": len(comment_lines),
+        "pain_points": [
+            {
+                "topic": str(p.get("topic") or "").strip(),
+                "frequency_note": str(p.get("frequency_note") or "").strip(),
+                "sample_questions": [str(q).strip() for q in (p.get("sample_questions") or [])[:3] if str(q).strip()],
+            }
+            for p in (parsed.get("pain_points") or [])[:5]
+            if isinstance(p, dict) and str(p.get("topic") or "").strip()
+        ],
+        "tiktok_ideas": [
+            {
+                "hook": str(v.get("hook") or "").strip(),
+                "angle": str(v.get("angle") or "").strip(),
+                "outline": [str(o).strip() for o in (v.get("outline") or [])[:4] if str(o).strip()],
+                "cta": str(v.get("cta") or "").strip(),
+            }
+            for v in (parsed.get("tiktok_ideas") or [])[:5]
+            if isinstance(v, dict) and str(v.get("hook") or "").strip()
+        ],
+        "facebook_ideas": [
+            {
+                "headline": str(f.get("headline") or "").strip(),
+                "format": str(f.get("format") or "Bài chia sẻ").strip(),
+                "outline": [str(o).strip() for o in (f.get("outline") or [])[:4] if str(o).strip()],
+                "cta": str(f.get("cta") or "").strip(),
+            }
+            for f in (parsed.get("facebook_ideas") or [])[:5]
+            if isinstance(f, dict) and str(f.get("headline") or "").strip()
+        ],
+        "days": req.days,
+        "channel": ch,
+        "model": model_used,
+        "cached": False,
+    }
+    with _CACHE_LOCK:
+        _AI_INSIGHTS_CACHE[cache_key] = (time.time(), result)
+    return result
+
+
+

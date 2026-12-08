@@ -418,3 +418,25 @@ class ZaloReminderLog(Base):
     sent_at = Column(DateTime, default=get_vn_now, index=True)
 
 
+class ScheduledMessage(Base):
+    """Hàng đợi tin nhắn 1-1 hẹn giờ gửi qua Pancake (xử lý qua cron 15 phút trong giờ làm việc)."""
+    __tablename__ = "scheduled_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_user_id = Column(Integer, ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    owner_name = Column(String, nullable=True)
+    conversation_id = Column(String, nullable=False, index=True)
+    page_id = Column(String, nullable=False)
+    page_name = Column(String, nullable=True)
+    customer_name = Column(String, nullable=True)
+    phone_number = Column(String, nullable=True, index=True)
+    message_text = Column(Text, nullable=False, default="")
+    image_ids_json = Column(JSON, nullable=True)
+    scheduled_at = Column(DateTime, nullable=False, index=True)
+    status = Column(String, default="pending", nullable=False, index=True)  # pending, sent, failed, cancelled
+    error_message = Column(Text, nullable=True)
+    sent_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=get_vn_now, index=True)
+
+
+

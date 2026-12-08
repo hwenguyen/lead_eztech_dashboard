@@ -2005,14 +2005,18 @@ def cron_tick_exact_reminders(
     if sync_res and (sync_res.get("inserted") or sync_res.get("merged")):
         clear_bulletin_meta_cache()
     exact_res = dispatch_due_exact_reminders(db=db, dry_run=False)
+    from backend.scheduled_messages import dispatch_due_scheduled_messages
+    sched_res = dispatch_due_scheduled_messages(db=db, dry_run=False)
     if verbose:
         return {
             "status": "ok",
             "sync": sync_res,
             "exact": exact_res,
+            "scheduled_messages": sched_res,
         }
     return {
         "status": "ok",
         "synced": (sync_res or {}).get("inserted", 0) if isinstance(sync_res, dict) else 0,
         "exact_sent": (exact_res or {}).get("sent", 0) if isinstance(exact_res, dict) else 0,
+        "scheduled_sent": (sched_res or {}).get("sent", 0) if isinstance(sched_res, dict) else 0,
     }

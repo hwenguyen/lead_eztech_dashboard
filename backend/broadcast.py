@@ -49,6 +49,7 @@ from etl.utils import (
     is_zalo_channel,
     zalo_page_keys,
     build_pancake_url,
+    normalize_phone,
 )
 
 logger = logging.getLogger("BroadcastAPI")
@@ -1743,4 +1744,155 @@ def get_broadcast_history(
     return {
         "campaigns": campaign_summaries,
         "logs": history_items,
+    }
+
+
+class ResolvePhonesRequest(BaseModel):
+    raw_text: str = Field(..., min_length=1, max_length=30000)
+    preferred_page: str = Field(default="zalo_first")  # zalo_first | recent | <canonical_page_name>
+    allow_fallback: bool = Field(default=True)
+    template: str = Field(default="")
+
+
+def _extract_phones_from_pasted_text(raw_text: str) -> List[str]:
+    """Bóc danh sách SĐT VN chuẩn hóa từ cột copy Excel/Google Sheet (giữ nguyên thứ tự, khử trùng)."""
+    candidates = re.findall(r"(?:\+?84|0)?[\s\.\-\(\)]*[35789](?:[\s\.\-\(\)]*\d){8}", raw_text or "")
+    out: List[str] = []
+    seen: Set[str] = set()
+    for raw in candidates:
+        norm = normalize_phone(raw)
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
+
+@router.post("/resolve-phones")
+def resolve_broadcast_phones(
+    req: ResolvePhonesRequest,
+    db: Session = Depends(get_db),
+):
+    """Khớp danh sách SĐT dán từ Excel/Google Sheet với hội thoại Pancake để gửi 1 lượt không cần lọc Tag."""
+    phones = _extract_phones_from_pasted_text(req.raw_text)
+    if not phones:
+        raise HTTPException(status_code=400, detail="Không tìm thấy số điện thoại Việt Nam hợp lệ nào trong nội dung vừa dán.")
+    if len(phones) > 300:
+        phones = phones[:300]
+
+    rows = (
+        db.query(
+            FactLeadActivity.conversation_id,
+            FactLeadActivity.status_tag,
+            FactLeadActivity.assigned_users,
+            FactLeadActivity.contacted_at,
+            DimLead.id.label("lead_id"),
+            DimLead.customer_id,
+            DimLead.name,
+            DimLead.phone_number,
+            DimLead.page_id,
+            DimLead.first_created_at,
+        )
+        .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+        .filter(
+            DimLead.phone_number.in_(phones),
+            ~FactLeadActivity.conversation_id.like("pzl_g_%"),
+        )
+        .order_by(desc(FactLeadActivity.contacted_at), desc(FactLeadActivity.id))
+        .all()
+    )
+
+    by_phone: Dict[str, List[Any]] = defaultdict(list)
+    for r in rows:
+        p = normalize_phone(r.phone_number)
+        if p:
+            by_phone[p].append(r)
+
+    pref = (req.preferred_page or "zalo_first").strip()
+    now_vn = get_vn_now()
+    recipients: List[BroadcastRecipientItem] = []
+    unmatched: List[str] = []
+    seen_conv_ids: Set[str] = set()
+
+    for ph in phones:
+        cands = by_phone.get(ph) or []
+        if not cands:
+            unmatched.append(ph)
+            continue
+
+        scored: List[Tuple[Tuple[int, int, int, float], Any, str, str, bool]] = []
+        for r in cands:
+            canonical_pg = resolve_canonical_page_name(r.page_id, fallback=r.page_id)
+            api_pid = resolve_api_page_id(r.page_id, r.conversation_id)
+            is_zl = is_zalo_channel(canonical_pg, r.conversation_id)
+            has_tok = 1 if get_token_for_page(api_pid, r.conversation_id) else 0
+            ts_val = (r.contacted_at or r.first_created_at or datetime.min).timestamp() if (r.contacted_at or r.first_created_at) else 0.0
+
+            if pref == "zalo_first":
+                pref_score = 2 if is_zl else 1
+            elif pref == "recent":
+                pref_score = 1
+            else:
+                exact = canonical_pg.lower() == pref.lower() or str(r.page_id).lower() == pref.lower()
+                if not exact and not req.allow_fallback:
+                    continue
+                pref_score = 3 if exact else (2 if is_zl else 1)
+
+            scored.append(((pref_score, has_tok, 1 if is_zl else 0, ts_val), r, canonical_pg, api_pid, is_zl))
+
+        if not scored:
+            unmatched.append(ph)
+            continue
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        _, best, canonical_pg, api_pid, is_zl = scored[0]
+        if best.conversation_id in seen_conv_ids:
+            continue
+        seen_conv_ids.add(best.conversation_id)
+
+        gender = infer_vietnamese_gender(best.name)
+        title_cap, _ = get_gender_title(gender)
+        last_dt = best.contacted_at or best.first_created_at
+        days_since = int(max(0.0, (now_vn - last_dt).total_seconds()) // 86400.0) if last_dt else None
+        item_dict = {
+            "name": best.name or "Khách hàng",
+            "gender": gender,
+            "phone_number": ph,
+            "page_id": canonical_pg,
+            "assigned_users": best.assigned_users or "Chưa phân công",
+        }
+        rendered = render_personalized_template(req.template, item_dict, enable_spintax=True) if req.template else ""
+        p_url = build_pancake_url(
+            conversation_id=best.conversation_id,
+            customer_id=best.customer_id,
+            page_name_or_id=best.page_id,
+        )
+        recipients.append(
+            BroadcastRecipientItem(
+                lead_id=best.lead_id,
+                customer_id=best.customer_id,
+                conversation_id=best.conversation_id,
+                name=best.name or "Khách hàng",
+                gender=gender,
+                gender_title=title_cap,
+                phone_number=ph,
+                page_id=canonical_pg,
+                api_page_id=api_pid,
+                is_zalo=is_zl,
+                status_tag=best.status_tag or None,
+                assigned_users=best.assigned_users or "Chưa phân công",
+                rendered_message=rendered,
+                first_created_at=best.first_created_at.strftime("%Y-%m-%d %H:%M") if best.first_created_at else None,
+                last_contacted_at=best.contacted_at.strftime("%Y-%m-%d %H:%M") if best.contacted_at else None,
+                days_since_contact=days_since,
+                pancake_url=p_url,
+            )
+        )
+
+    zalo_count = sum(1 for r in recipients if r.is_zalo)
+    return {
+        "total_input_phones": len(phones),
+        "matched_count": len(recipients),
+        "unmatched_phones": unmatched,
+        "zalo_count": zalo_count,
+        "recipients": recipients,
     }

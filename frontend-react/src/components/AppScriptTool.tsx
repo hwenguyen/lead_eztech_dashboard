@@ -2362,7 +2362,16 @@ export function AppScriptTool() {
           </button>
         </div>
 
-        <form onSubmit={handleSubmitDeal} className="p-5 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+        <form
+          onSubmit={handleSubmitDeal}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              e.preventDefault();
+              e.currentTarget.requestSubmit();
+            }
+          }}
+          className="p-5 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar"
+        >
           {/* Cảnh báo công nợ hoặc Gợi ý tự động từ Pancake khi nhập SĐT */}
           {phoneLookup?.found && !editingId && !isCollectDebtMode && (
             <div className="space-y-2">

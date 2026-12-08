@@ -21,6 +21,7 @@ const NO_CACHE_SUBSTRINGS = [
   '/bulletin/admin/',
   '/bulletin/cron/',
   '/bulletin/checklists/pending-rollover',
+  '/scheduled-messages',
   '/auth/me',
   '/auth/login',
   '/auth/logout',
@@ -35,6 +36,8 @@ const READONLY_POST_SUBSTRINGS = [
   '/ai/copilot/chat',
   '/ai/copilot/lookup',
   '/ai/copilot/suggest-reply',
+  '/ai/insights/',
+  '/broadcast/resolve-phones',
   '/work-report/ai-autofill',
   '/broadcast/preview',
   '/add-friend/parse-phones',
@@ -115,6 +118,8 @@ apiClient.interceptors.response.use(
           clearClientApiCache('/deals/');
           clearClientApiCache('/class-list/');
           clearClientApiCache('/work-report');
+        } else if (reqUrl.includes('/scheduled-messages')) {
+          clearClientApiCache('/scheduled-messages');
         } else if (reqUrl.includes('/ai/copilot/execute')) {
           clearClientApiCache('/bulletin/');
           clearClientApiCache('/deal-entry/');
@@ -2769,6 +2774,156 @@ export const fetchClassListStudents = async (
     params: query,
     ...(opts || {}),
   } as any);
+  return res.data;
+};
+
+// ───────────────────────── AI Insights (Winning Patterns & Content Miner) ─────────────────────────
+
+export interface WinningPatternItem {
+  stage: string;
+  why_it_works: string;
+  example_quote: string;
+}
+
+export interface SuggestedTemplateItem {
+  title: string;
+  category: string;
+  content: string;
+}
+
+export interface WinningPatternsResponse {
+  summary: string;
+  analyzed_deals: number;
+  top_sales: { name: string; count: number }[];
+  patterns: WinningPatternItem[];
+  suggested_templates: SuggestedTemplateItem[];
+  days: number;
+  model: string;
+  cached: boolean;
+}
+
+export const fetchAiWinningPatterns = async (payload?: {
+  days?: number;
+  limit_deals?: number;
+  force?: boolean;
+}): Promise<WinningPatternsResponse> => {
+  const res = await apiClient.post<WinningPatternsResponse>('/ai/insights/winning-patterns', payload || {}, {
+    timeout: 90000,
+  });
+  return res.data;
+};
+
+export interface ContentIdeasResponse {
+  summary: string;
+  sample_comments_count: number;
+  pain_points: {
+    topic: string;
+    frequency_note: string;
+    sample_questions: string[];
+  }[];
+  tiktok_ideas: {
+    hook: string;
+    angle: string;
+    outline: string[];
+    cta: string;
+  }[];
+  facebook_ideas: {
+    headline: string;
+    format: string;
+    outline: string[];
+    cta: string;
+  }[];
+  days: number;
+  channel: string;
+  model: string;
+  cached: boolean;
+}
+
+export const fetchAiContentIdeas = async (payload?: {
+  days?: number;
+  channel?: 'all' | 'tiktok' | 'facebook';
+  force?: boolean;
+}): Promise<ContentIdeasResponse> => {
+  const res = await apiClient.post<ContentIdeasResponse>('/ai/insights/content-ideas', payload || {}, {
+    timeout: 90000,
+  });
+  return res.data;
+};
+
+// ───────────────────────── Paste-List Quick Sender (Broadcast) ─────────────────────────
+
+export interface ResolveBroadcastPhonesResponse {
+  total_input_phones: number;
+  matched_count: number;
+  unmatched_phones: string[];
+  zalo_count: number;
+  recipients: BroadcastRecipientItem[];
+}
+
+export const resolveBroadcastPhones = async (payload: {
+  raw_text: string;
+  preferred_page?: string;
+  allow_fallback?: boolean;
+  template?: string;
+}): Promise<ResolveBroadcastPhonesResponse> => {
+  const res = await apiClient.post<ResolveBroadcastPhonesResponse>('/broadcast/resolve-phones', payload, {
+    timeout: 45000,
+  });
+  return res.data;
+};
+
+// ───────────────────────── Scheduled 1-1 Messages ─────────────────────────
+
+export interface ScheduledMessageItem {
+  id: number;
+  owner_user_id: number | null;
+  owner_name: string;
+  conversation_id: string;
+  page_id: string;
+  page_name: string;
+  customer_name: string;
+  phone_number: string;
+  message_text: string;
+  image_ids: string[];
+  scheduled_at: string;
+  status: 'pending' | 'sent' | 'failed' | 'cancelled';
+  error_message?: string | null;
+  sent_at?: string | null;
+  created_at?: string | null;
+}
+
+export const createScheduledMessage = async (payload: {
+  conversation_id?: string;
+  page_id?: string;
+  sdt?: string;
+  message: string;
+  image_ids?: string[];
+  scheduled_at: string;
+}): Promise<{ ok: boolean; message: string; item: ScheduledMessageItem }> => {
+  const res = await apiClient.post('/scheduled-messages', payload);
+  return res.data;
+};
+
+export const fetchScheduledMessages = async (
+  status: 'pending' | 'sent' | 'failed' | 'cancelled' | 'all' = 'pending',
+  limit = 40
+): Promise<{ items: ScheduledMessageItem[]; pending_count: number }> => {
+  const res = await apiClient.get('/scheduled-messages', { params: { status, limit } });
+  return res.data;
+};
+
+export const cancelScheduledMessage = async (msgId: number): Promise<{ ok: boolean; id: number }> => {
+  const res = await apiClient.delete(`/scheduled-messages/${msgId}`);
+  return res.data;
+};
+
+export const dispatchDueScheduledMessagesNow = async (): Promise<{
+  ok: boolean;
+  checked: number;
+  sent: number;
+  failed: number;
+}> => {
+  const res = await apiClient.post('/scheduled-messages/dispatch-due');
   return res.data;
 };
 
