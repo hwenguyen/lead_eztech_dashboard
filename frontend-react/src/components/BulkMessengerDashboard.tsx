@@ -23,7 +23,8 @@ import {
   Search,
   ChevronDown,
   X,
-  Image as ImageIcon
+  Image as ImageIcon,
+  FileSpreadsheet
 } from 'lucide-react';
 import {
   fetchBroadcastOptions,
@@ -1163,13 +1164,14 @@ export const BulkMessengerDashboard: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setShowPastePhones((v) => !v)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                         showPastePhones
                           ? 'bg-eztech text-white border-eztech'
-                          : 'bg-eztech-light/70 text-eztech border-eztech-border hover:bg-eztech-light'
+                          : 'bg-white text-navy border-slate-200 hover:bg-slate-50'
                       }`}
                     >
-                      {showPastePhones ? 'Đóng dán SĐT' : '📋 Dán list SĐT Excel'}
+                      <FileSpreadsheet className={`w-3.5 h-3.5 ${showPastePhones ? 'text-white' : 'text-slate-500'}`} strokeWidth={1.75} />
+                      <span>{showPastePhones ? 'Đóng dán SĐT' : 'Dán list SĐT Excel'}</span>
                     </button>
                     <button
                       type="button"

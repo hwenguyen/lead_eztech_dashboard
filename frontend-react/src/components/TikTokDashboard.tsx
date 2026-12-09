@@ -43,6 +43,7 @@ import { safeParseDate, toSafeHttpUrl } from '../utils/format';
 import { showAppToast } from '../utils/toast';
 import { ErrorBanner } from './ErrorBanner';
 import { AiDailyReviewCard } from './AiDailyReviewCard';
+import { AiInsightsPanels } from './AiInsightsPanels';
 import { LeadKpiGrid } from './LeadKpiGrid';
 
 const FALLBACK_PALETTE = ['#1E5BD6', '#00B4D8', '#F5B400', '#10B981', '#8B5CF6', '#EC4899', '#F97316'];
@@ -507,6 +508,9 @@ export function TikTokDashboard() {
 
       {/* 2.5 AI Đánh giá Hiệu suất, Gợi ý video, Giờ đăng & Insight TikTok hằng ngày */}
       <AiDailyReviewCard channel="tiktok" />
+
+      {/* 2.6 AI Đào ý tưởng Content từ tin nhắn & bình luận khách hàng */}
+      <AiInsightsPanels mode="content" defaultChannel="tiktok" compactEmpty />
 
       {/* 3. Hàng Biểu đồ: Xu hướng (AreaChart) + Phân bổ Kênh TikTok */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

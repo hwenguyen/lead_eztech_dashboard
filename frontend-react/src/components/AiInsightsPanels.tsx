@@ -24,9 +24,17 @@ import { showAppToast } from '../utils/toast';
 
 interface AiInsightsPanelsProps {
   mode: 'winning' | 'content';
+  defaultChannel?: 'all' | 'tiktok' | 'facebook';
+  compactEmpty?: boolean;
+  onTemplateSaved?: () => void;
 }
 
-export const AiInsightsPanels: React.FC<AiInsightsPanelsProps> = ({ mode }) => {
+export const AiInsightsPanels: React.FC<AiInsightsPanelsProps> = ({
+  mode,
+  defaultChannel = 'all',
+  compactEmpty = false,
+  onTemplateSaved,
+}) => {
   // Winning Patterns state
   const [winDays, setWinDays] = useState<number>(30);
   const [winLoading, setWinLoading] = useState(false);
@@ -36,7 +44,7 @@ export const AiInsightsPanels: React.FC<AiInsightsPanelsProps> = ({ mode }) => {
 
   // Content Idea Miner state
   const [contentDays, setContentDays] = useState<number>(7);
-  const [contentChannel, setContentChannel] = useState<'all' | 'tiktok' | 'facebook'>('all');
+  const [contentChannel, setContentChannel] = useState<'all' | 'tiktok' | 'facebook'>(defaultChannel);
   const [contentLoading, setContentLoading] = useState(false);
   const [contentData, setContentData] = useState<ContentIdeasResponse | null>(null);
 
@@ -75,6 +83,7 @@ export const AiInsightsPanels: React.FC<AiInsightsPanelsProps> = ({ mode }) => {
       });
       setSavedTplIdx((prev) => ({ ...prev, [idx]: true }));
       showAppToast(`Đã lưu "${tpl.title}" vào Kho tin nhắn mẫu!`, 'success');
+      onTemplateSaved?.();
     } catch (err: any) {
       showAppToast(err?.response?.data?.detail || 'Không thể lưu vào Kho tin nhắn mẫu.', 'error');
     } finally {
@@ -99,8 +108,8 @@ export const AiInsightsPanels: React.FC<AiInsightsPanelsProps> = ({ mode }) => {
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-card p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl gradient-brand text-white flex items-center justify-center shadow-sm">
-              <Award className="w-5 h-5 text-gold-400" />
+            <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200 text-navy flex items-center justify-center shrink-0">
+              <Award className="w-4 h-4 text-slate-700" strokeWidth={1.75} />
             </div>
             <div>
               <h3 className="text-sm font-bold text-navy">Phân Tích Mẫu Câu Chốt Top Sale (Winning Patterns)</h3>
@@ -264,11 +273,11 @@ export const AiInsightsPanels: React.FC<AiInsightsPanelsProps> = ({ mode }) => {
 
   // Content Idea Miner mode
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-card p-5 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 sm:p-5 space-y-4">
+      <div className={`flex flex-wrap items-center justify-between gap-3 ${contentData || contentLoading || !compactEmpty ? 'pb-3 border-b border-slate-100' : ''}`}>
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl gradient-brand text-white flex items-center justify-center shadow-sm">
-            <Film className="w-5 h-5 text-gold-400" />
+          <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200 text-navy flex items-center justify-center shrink-0">
+            <Film className="w-4 h-4 text-slate-700" strokeWidth={1.75} />
           </div>
           <div>
             <h3 className="text-sm font-bold text-navy">Đào Ý Tưởng Video TikTok &amp; Bài Facebook (Content Idea Miner)</h3>
@@ -311,7 +320,7 @@ export const AiInsightsPanels: React.FC<AiInsightsPanelsProps> = ({ mode }) => {
         </div>
       </div>
 
-      {!contentData && !contentLoading && (
+      {!contentData && !contentLoading && !compactEmpty && (
         <div className="py-12 text-center space-y-2 rounded-2xl border border-dashed border-slate-200 bg-slate-50/60">
           <Film className="w-8 h-8 text-eztech mx-auto" />
           <p className="text-xs font-semibold text-navy">Biến câu hỏi thật của khách thành kịch bản Video &amp; Bài viết viral</p>

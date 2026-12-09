@@ -13,6 +13,7 @@ import {
   X,
   Image as ImageIcon,
   Loader2,
+  Award,
 } from 'lucide-react';
 import {
   fetchMessageTemplates,
@@ -26,6 +27,7 @@ import {
   type AuthUser,
 } from '../services/api';
 import { AccessibleModal } from './AccessibleModal';
+import { AiInsightsPanels } from './AiInsightsPanels';
 import { showAppToast } from '../utils/toast';
 
 export const DRAFT_BROADCAST_TEMPLATE_KEY = 'eztech_draft_broadcast_template';
@@ -98,6 +100,7 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [previewSample, setPreviewSample] = useState<boolean>(false);
+  const [showWinningAi, setShowWinningAi] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Modal thêm/sửa mẫu
@@ -370,6 +373,19 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setShowWinningAi((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                showWinningAi
+                  ? 'gradient-brand text-white border-transparent shadow-xs'
+                  : 'bg-white border-slate-200 text-navy hover:bg-slate-50'
+              }`}
+            >
+              <Award className={`w-3.5 h-3.5 ${showWinningAi ? 'text-gold-400' : 'text-slate-500'}`} strokeWidth={1.75} />
+              <span>{showWinningAi ? 'Ẩn phân tích Top Sale' : 'Mẫu chốt Top Sale (AI)'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setPreviewSample((v) => !v)}
               className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                 previewSample
@@ -444,6 +460,11 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
           </div>
         </div>
       </div>
+
+      {/* Khối AI phân tích Mẫu chốt Top Sale (lưu trực tiếp vào Kho mẫu) */}
+      {showWinningAi && (
+        <AiInsightsPanels mode="winning" onTemplateSaved={loadTemplates} />
+      )}
 
       {/* Danh sách thẻ mẫu tin nhắn */}
       {loading ? (

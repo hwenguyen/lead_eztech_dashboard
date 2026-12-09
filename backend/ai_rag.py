@@ -40,8 +40,8 @@ from database.models import (
     AppUser,
     get_vn_now,
 )
-from backend.auth import require_admin, require_tab_access
-from backend.rbac_config import get_module_scope, employee_matches_field
+from backend.auth import get_current_user, require_admin, require_tab_access
+from backend.rbac_config import get_module_scope, employee_matches_field, has_tab_access
 from backend.lead_metrics import classify_leads, normalize_text, LEAD_TAG_BUCKETS, resolve_lead_tag_category
 from etl.utils import normalize_phone, resolve_canonical_page_name, build_pancake_url, zalo_page_keys
 
@@ -3030,10 +3030,12 @@ def _parse_json_dict(raw_text: str) -> Dict[str, Any]:
 @router.post("/insights/winning-patterns")
 def analyze_winning_patterns(
     req: WinningPatternsRequest,
-    current_user: AppUser = Depends(require_tab_access("ai_assistant")),
+    current_user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Phân tích hội thoại của các Deal Win thành công gần đây để rút ra mẫu câu chốt Top Sale."""
+    if not (has_tab_access(current_user, "message_templates") or has_tab_access(current_user, "ai_assistant")):
+        raise HTTPException(status_code=403, detail="Bạn không có quyền sử dụng tính năng Phân tích Mẫu chốt Top Sale.")
     cache_key = f"win_{req.days}_{req.limit_deals}"
     now_ts = time.time()
     if not req.force:
@@ -3229,10 +3231,16 @@ BẮT BUỘC trả về duy nhất 1 JSON hợp lệ (không bọc markdown):
 @router.post("/insights/content-ideas")
 def mine_content_ideas(
     req: ContentIdeasRequest,
-    current_user: AppUser = Depends(require_tab_access("ai_assistant")),
+    current_user: AppUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Quét tin nhắn & bình luận khách hàng gần đây để đào Top 5 nỗi đau + Ý tưởng Video TikTok & Bài Facebook."""
+    if not (
+        has_tab_access(current_user, "facebook")
+        or has_tab_access(current_user, "tiktok")
+        or has_tab_access(current_user, "ai_assistant")
+    ):
+        raise HTTPException(status_code=403, detail="Bạn không có quyền sử dụng tính năng Đào ý tưởng Content.")
     ch = (req.channel or "all").strip().lower()
     if ch not in ("all", "tiktok", "facebook"):
         ch = "all"

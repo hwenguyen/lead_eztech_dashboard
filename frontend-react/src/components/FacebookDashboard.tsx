@@ -46,6 +46,7 @@ import {
 import { safeParseDate, toSafeHttpUrl, copyToClipboard } from '../utils/format';
 import { ErrorBanner } from './ErrorBanner';
 import { AiDailyReviewCard } from './AiDailyReviewCard';
+import { AiInsightsPanels } from './AiInsightsPanels';
 import { LeadKpiGrid } from './LeadKpiGrid';
 
 const REACTION_COLORS: Record<string, string> = {
@@ -480,6 +481,9 @@ export function FacebookDashboard() {
 
       {/* 2.5 AI Đánh giá Hiệu suất, Gợi ý bài đăng, Giờ đăng & Insight Facebook hằng ngày */}
       <AiDailyReviewCard channel="facebook" />
+
+      {/* 2.6 AI Đào ý tưởng Content từ tin nhắn & bình luận khách hàng */}
+      <AiInsightsPanels mode="content" defaultChannel="facebook" compactEmpty />
 
       {/* 3. Hàng Biểu đồ: Xu hướng (AreaChart) + Phân bổ Cảm xúc & Nội dung */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
