@@ -47,6 +47,8 @@ import { AccessibleModal } from './AccessibleModal';
 interface BulletinCalendarBlockProps {
   isAdmin: boolean;
   adminOwnerFilter: string;
+  currentUserName?: string | null;
+  currentUsername?: string | null;
   todayStr: string;
   refreshTrigger: number;
   onCreateReminderForDate: (dateStr: string) => void;
@@ -112,9 +114,44 @@ function isClassDone(status: string): boolean {
   return s.includes('xong') || s.includes('hoàn thành');
 }
 
+function normalizeVnName(s?: string | null): string {
+  if (!s) return '';
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isAssistantMatchingUser(
+  assistantName: string,
+  userFullName?: string | null,
+  username?: string | null
+): boolean {
+  const a = normalizeVnName(assistantName);
+  if (!a) return false;
+  const normFull = normalizeVnName(userFullName);
+  const normUser = normalizeVnName(username);
+  if (!normFull && !normUser) return false;
+  if (normFull && a === normFull) return true;
+  if (normUser && a === normUser) return true;
+  const fullWords = normFull ? normFull.split(' ') : [];
+  const aWords = a.split(' ');
+  if (aWords.length >= 2) {
+    return aWords.every((w) => fullWords.includes(w));
+  }
+  const lastWord = fullWords.length > 0 ? fullWords[fullWords.length - 1] : '';
+  return (lastWord !== '' && a === lastWord) || (normUser !== '' && a === normUser);
+}
+
 export function BulletinCalendarBlock({
   isAdmin,
   adminOwnerFilter,
+  currentUserName,
+  currentUsername,
   todayStr,
   refreshTrigger,
   onCreateReminderForDate,
@@ -659,6 +696,9 @@ export function BulletinCalendarBlock({
             const rems = dayEvents?.reminders || [];
             const clss = dayEvents?.classes || [];
             const clSummary = typeFilter === 'reminders' || typeFilter === 'classes' ? undefined : checklistDays[dStr];
+            const isMySupportDay = clss.some((c) =>
+              c.assistants.some((a) => isAssistantMatchingUser(a, currentUserName, currentUsername))
+            );
 
             // Combine chips for compact display (classes first or reminders first, max 2 chips)
             const combinedChips: { key: string; label: string; cls: string }[] = [
@@ -681,12 +721,17 @@ export function BulletinCalendarBlock({
                 key={dStr}
                 type="button"
                 onClick={() => setSelectedDate(dStr)}
-                className={`min-h-[64px] p-1 rounded-xl border text-left flex flex-col transition-all cursor-pointer ${
-                  isSelected
-                    ? 'border-brand-500 ring-2 ring-brand-500/25 bg-brand-50/30'
+                title={isMySupportDay ? 'Bạn có lịch support lớp trong ngày này' : undefined}
+                className={`min-h-[64px] p-1 rounded-xl text-left flex flex-col transition-all cursor-pointer ${
+                  isMySupportDay && isSelected
+                    ? 'border-2 border-amber-500 ring-2 ring-brand-500/35 bg-amber-50/60'
+                    : isMySupportDay
+                    ? `border-2 border-amber-500 bg-amber-50/45 hover:bg-amber-50/80 shadow-xs${inMonth ? '' : ' opacity-70'}`
+                    : isSelected
+                    ? 'border border-brand-500 ring-2 ring-brand-500/25 bg-brand-50/30'
                     : inMonth
-                    ? 'border-slate-100 bg-white hover:border-slate-300 hover:bg-slate-50/60'
-                    : 'border-transparent bg-slate-50/40 opacity-45 hover:opacity-75'
+                    ? 'border border-slate-100 bg-white hover:border-slate-300 hover:bg-slate-50/60'
+                    : 'border border-transparent bg-slate-50/40 opacity-45 hover:opacity-75'
                 }`}
               >
                 <div className="flex items-center justify-between w-full mb-0.5">
@@ -750,6 +795,10 @@ export function BulletinCalendarBlock({
           <span className="flex items-center gap-1">
             <span className="w-2.5 h-2.5 rounded bg-emerald-100 border border-emerald-300 inline-block" />
             Checklist
+          </span>
+          <span className="flex items-center gap-1 font-medium text-amber-700">
+            <span className="w-2.5 h-2.5 rounded bg-amber-50 border-2 border-amber-500 inline-block" />
+            Lịch support của bạn
           </span>
         </div>
       </div>
@@ -820,14 +869,21 @@ export function BulletinCalendarBlock({
                 {cls.assistants.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1 pt-0.5">
                     <Users className="w-3 h-3 text-slate-400 mr-0.5" />
-                    {cls.assistants.map((a) => (
-                      <span
-                        key={a}
-                        className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-medium"
-                      >
-                        {a}
-                      </span>
-                    ))}
+                    {cls.assistants.map((a) => {
+                      const isMe = isAssistantMatchingUser(a, currentUserName, currentUsername);
+                      return (
+                        <span
+                          key={a}
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                            isMe
+                              ? 'bg-amber-100 text-amber-900 border border-amber-400 font-bold'
+                              : 'bg-slate-100 text-slate-700 font-medium'
+                          }`}
+                        >
+                          {a}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
 

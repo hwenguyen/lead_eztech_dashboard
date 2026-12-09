@@ -2536,6 +2536,8 @@ export function BulletinDashboard({ onUnreadCountChange }: BulletinDashboardProp
           <BulletinCalendarBlock
             isAdmin={isAdmin}
             adminOwnerFilter={adminOwnerFilter}
+            currentUserName={currentUser?.full_name}
+            currentUsername={currentUser?.username}
             todayStr={todayStr}
             refreshTrigger={calendarRefreshTick}
             onCreateReminderForDate={(dateStr) => openReminderModal(null, null, dateStr)}
