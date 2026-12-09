@@ -25,7 +25,7 @@ import requests
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, defer
-from sqlalchemy import func, or_, desc
+from sqlalchemy import func, or_, desc, case
 
 from database.db import get_db, SessionLocal
 from database.models import (
@@ -69,7 +69,7 @@ _KNOWLEDGE_CACHE_TS: float = 0.0
 KNOWLEDGE_CACHE_TTL = 21600  # 6 giờ (tự xóa cache ngay khi upload/xóa tài liệu)
 _API_KEY_CACHE: Optional[Tuple[float, str]] = None
 _SLA_REMIND_CACHE: Optional[Tuple[float, Dict[str, Any]]] = None
-SLA_REMIND_CACHE_TTL = 300  # 5 phút
+SLA_REMIND_CACHE_TTL = 3600  # 60 phút (tự xóa sau mỗi lần ETL)
 DAILY_REVIEW_CONFIG_KEY = "AI_DAILY_REVIEW_JSON"
 DAILY_REVIEW_CONFIG_KEYS: Dict[str, str] = {
     "overview": DAILY_REVIEW_CONFIG_KEY,
@@ -77,7 +77,7 @@ DAILY_REVIEW_CONFIG_KEYS: Dict[str, str] = {
     "tiktok": "AI_DAILY_REVIEW_TIKTOK_JSON",
 }
 _DAILY_REVIEW_CACHES: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_DAILY_REVIEW_CACHE_TTL = 300  # 5 phút
+_DAILY_REVIEW_CACHE_TTL = 1800  # 30 phút (tự xóa sau mỗi lần ETL)
 _DAILY_REVIEW_GENERATING: Dict[str, bool] = {}
 
 
@@ -613,27 +613,44 @@ def _resolve_quy_trinh_period(ascii_q: str, now_vn: datetime) -> Tuple[datetime,
 
 
 def _get_sla_remind_snapshot(db: Session, now_vn: datetime) -> Dict[str, Any]:
-    """Đọc snapshot tồn đọng Chăm sóc Lead (Remind aging) & tỷ lệ chưa phân công (cache RAM 5 phút, không kéo tag_timeline)."""
+    """Đọc snapshot tồn đọng Chăm sóc Lead (Remind aging) & tỷ lệ chưa phân công qua SQL GROUP BY (cache 60 phút)."""
     global _SLA_REMIND_CACHE
     now_ts = time.time()
     with _CACHE_LOCK:
         if _SLA_REMIND_CACHE and (now_ts - _SLA_REMIND_CACHE[0] < SLA_REMIND_CACHE_TTL):
             return _SLA_REMIND_CACHE[1]
 
-    rows = (
-        db.query(
-            FactLeadActivity.status_tag,
-            FactLeadActivity.assigned_users,
-            FactLeadActivity.contacted_at,
-            DimLead.first_created_at,
-            DimLead.page_id,
-        )
+    base_filter = ~FactLeadActivity.conversation_id.like("pzl_g_%")
+
+    # 1. Đếm tổng lead & chưa phân công theo page (~20 dòng thay vì 31k+ dòng)
+    has_emp_expr = case(
+        (or_(FactLeadActivity.assigned_users.is_(None), func.trim(FactLeadActivity.assigned_users) == ""), 0),
+        else_=1,
+    )
+    pg_rows = (
+        db.query(DimLead.page_id, has_emp_expr, func.count(FactLeadActivity.id))
         .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
-        .filter(~FactLeadActivity.conversation_id.like("pzl_g_%"))
+        .filter(base_filter)
+        .group_by(DimLead.page_id, has_emp_expr)
         .all()
     )
 
     zalo_keys = zalo_page_keys()
+    total_src = unassigned_src = total_zalo = unassigned_zalo = 0
+    for page_id, has_emp_flag, cnt in pg_rows:
+        pg_canon = resolve_canonical_page_name(page_id, fallback=page_id or "")
+        is_zalo = page_id in zalo_keys or pg_canon in zalo_keys or "zalo" in (pg_canon or "").lower()
+        n_rows = int(cnt or 0)
+        if is_zalo:
+            total_zalo += n_rows
+            if not has_emp_flag:
+                unassigned_zalo += n_rows
+        else:
+            total_src += n_rows
+            if not has_emp_flag:
+                unassigned_src += n_rows
+
+    # 2. Đếm các chặng CRM theo GROUP BY status_tag (~750 dòng duy nhất)
     crm_stages = [
         ("Có thông tin", "co thong tin"),
         ("Đã gửi TT", "da gui tt"),
@@ -644,46 +661,48 @@ def _get_sla_remind_snapshot(db: Session, now_vn: datetime) -> Dict[str, Any]:
         ("Đã là học viên", "da la hoc vien"),
     ]
     stage_counts: Counter = Counter()
-    remind_buckets = {"under_1": 0, "d1_3": 0, "d4_7": 0, "over_7": 0}
-    remind_over7_emp: Counter = Counter()
-    total_src = unassigned_src = total_zalo = unassigned_zalo = 0
-
-    for status_tag, assigned_users, contacted_at, first_created_at, page_id in rows:
-        pg_canon = resolve_canonical_page_name(page_id, fallback=page_id or "")
-        is_zalo = page_id in zalo_keys or pg_canon in zalo_keys or "zalo" in (pg_canon or "").lower()
-        has_emp = bool(assigned_users and assigned_users.strip())
-        if is_zalo:
-            total_zalo += 1
-            if not has_emp:
-                unassigned_zalo += 1
-        else:
-            total_src += 1
-            if not has_emp:
-                unassigned_src += 1
-
+    tag_rows = (
+        db.query(FactLeadActivity.status_tag, func.count(FactLeadActivity.id))
+        .filter(base_filter, FactLeadActivity.status_tag.isnot(None), FactLeadActivity.status_tag != "")
+        .group_by(FactLeadActivity.status_tag)
+        .all()
+    )
+    for status_tag, cnt in tag_rows:
         norm_tags = _strip_accents(status_tag or "")
+        n_rows = int(cnt or 0)
         for label, key in crm_stages:
             if key in norm_tags:
-                stage_counts[label] += 1
+                stage_counts[label] += n_rows
 
-        if "remind" in norm_tags:
-            last_dt = contacted_at or first_created_at or now_vn
-            if getattr(last_dt, "tzinfo", None) is not None:
-                last_dt = last_dt.replace(tzinfo=None)
-            days_int = int(max(0.0, (now_vn - last_dt).total_seconds()) // 86400.0)
-            if days_int == 0:
-                remind_buckets["under_1"] += 1
-            elif days_int <= 3:
-                remind_buckets["d1_3"] += 1
-            elif days_int <= 7:
-                remind_buckets["d4_7"] += 1
+    # 3. Đếm bucket Remind & nhân viên quá hạn >7 ngày qua SQL GROUP BY (~vài trăm dòng)
+    last_dt_expr = func.coalesce(FactLeadActivity.contacted_at, DimLead.first_created_at, now_vn)
+    cutoff_1d = now_vn - timedelta(days=1)
+    cutoff_4d = now_vn - timedelta(days=4)
+    cutoff_8d = now_vn - timedelta(days=8)
+    bucket_expr = case(
+        (last_dt_expr > cutoff_1d, "under_1"),
+        (last_dt_expr > cutoff_4d, "d1_3"),
+        (last_dt_expr > cutoff_8d, "d4_7"),
+        else_="over_7",
+    )
+    remind_rows = (
+        db.query(bucket_expr, FactLeadActivity.assigned_users, func.count(FactLeadActivity.id))
+        .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+        .filter(base_filter, FactLeadActivity.status_tag.ilike("%remind%"))
+        .group_by(bucket_expr, FactLeadActivity.assigned_users)
+        .all()
+    )
+    remind_buckets = {"under_1": 0, "d1_3": 0, "d4_7": 0, "over_7": 0}
+    remind_over7_emp: Counter = Counter()
+    for bkt, assigned_users, cnt in remind_rows:
+        n_rows = int(cnt or 0)
+        remind_buckets[bkt] += n_rows
+        if bkt == "over_7":
+            if assigned_users and assigned_users.strip():
+                for emp in [x.strip() for x in assigned_users.split(",") if x.strip()]:
+                    remind_over7_emp[emp] += n_rows
             else:
-                remind_buckets["over_7"] += 1
-                if has_emp:
-                    for emp in [x.strip() for x in assigned_users.split(",") if x.strip()]:
-                        remind_over7_emp[emp] += 1
-                else:
-                    remind_over7_emp["Chưa phân công"] += 1
+                remind_over7_emp["Chưa phân công"] += n_rows
 
     snap = {
         "total_src": total_src,

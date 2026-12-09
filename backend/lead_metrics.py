@@ -31,15 +31,15 @@ PHONE_TAG = "đã add"
 _CACHE_LOCK = threading.RLock()
 _CLASSIFY_CACHE: Dict[Tuple[str, str, Optional[str], Optional[str]], Tuple[float, Dict[int, Any]]] = {}
 _PERIOD_QUERY_CACHE: Dict[Tuple[str, str, Optional[str]], Tuple[float, List[Any], Set[int]]] = {}
-CACHE_TTL = 3600.0  # 60 phút (được xóa tự động sau mỗi lần ETL)
+CACHE_TTL = 7200.0  # 2 giờ (được xóa tự động sau mỗi lần ETL)
 
 def get_period_ttl(end_dt: datetime) -> float:
     """Neu ky nam hoan toan trong qua khu (truoc hom nay), cache 24h (86400s) vi so lieu da chot, khong doi.
-    Neu ky chua hom nay, cache 15 phut (900s) de tiet kiem toi da Egress."""
+    Neu ky chua hom nay, cache 2 gio (7200s) de tiet kiem toi da Egress."""
     today_start = datetime.now(VN_TZ).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
     if end_dt < today_start:
         return 86400.0  # 24 gio
-    return CACHE_TTL    # 15 phut
+    return CACHE_TTL    # 2 gio
 
 
 def clear_metrics_cache():

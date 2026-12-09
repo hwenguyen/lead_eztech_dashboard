@@ -1,8 +1,10 @@
 import base64
 import json
 import re
+import threading
+import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -21,6 +23,18 @@ TEMPLATE_IMAGE_KEY_PREFIX = "TPL_IMG:"
 MAX_TEMPLATE_IMAGES = 5
 MAX_TEMPLATE_IMAGE_BYTES = 5 * 1024 * 1024
 ALLOWED_TEMPLATE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+
+# In-Memory Cache cho ảnh TPL_IMG (nặng 200-400KB/ảnh, bất biến theo UUID; tách theo bind_id để an toàn cả đa-DB / unit test)
+_TPL_LOCK = threading.Lock()
+_IMG_CACHE: Dict[Tuple[int, str], Dict[str, Any]] = {}  # (bind_id, img_id) -> parsed dict
+_MAX_IMG_CACHE = 48
+
+
+def _db_bind_key(db: Session) -> int:
+    try:
+        return id(db.get_bind())
+    except Exception:
+        return 0
 
 TEMPLATE_CATEGORIES: List[str] = [
     "Tư vấn / Khai thác",
@@ -295,6 +309,56 @@ def _cleanup_removed_template_images(
     if orphan_keys:
         db.query(AppConfig).filter(AppConfig.config_key.in_(orphan_keys)).delete(synchronize_session=False)
         db.commit()
+        bind_key = _db_bind_key(db)
+        with _TPL_LOCK:
+            for iid in candidate_ids:
+                if iid and iid not in still_used:
+                    _IMG_CACHE.pop((bind_key, iid), None)
+
+
+def _get_cached_template_image_map(db: Session, img_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Đọc ảnh mẫu từ RAM cache, chỉ query Neon Postgres cho các img_id chưa có trong RAM."""
+    if not img_ids:
+        return {}
+    bind_key = _db_bind_key(db)
+    result: Dict[str, Dict[str, Any]] = {}
+    missing: List[str] = []
+    with _TPL_LOCK:
+        for iid in img_ids:
+            if (bind_key, iid) in _IMG_CACHE:
+                result[iid] = _IMG_CACHE[(bind_key, iid)]
+            else:
+                missing.append(iid)
+
+    if missing:
+        keys = [f"{TEMPLATE_IMAGE_KEY_PREFIX}{iid}" for iid in missing]
+        rows = db.query(AppConfig).filter(AppConfig.config_key.in_(keys)).all()
+        loaded: Dict[str, Dict[str, Any]] = {}
+        for r in rows:
+            if not r.config_value or not r.config_key.startswith(TEMPLATE_IMAGE_KEY_PREFIX):
+                continue
+            iid = r.config_key[len(TEMPLATE_IMAGE_KEY_PREFIX):]
+            try:
+                parsed = json.loads(r.config_value)
+                b64 = str(parsed.get("data_base64") or "").strip()
+                if not b64:
+                    continue
+                loaded[iid] = {
+                    "id": iid,
+                    "filename": str(parsed.get("filename") or f"{iid}.jpg"),
+                    "content_type": str(parsed.get("content_type") or "image/jpeg"),
+                    "data_base64": b64,
+                }
+            except Exception:
+                continue
+        with _TPL_LOCK:
+            for iid, rec in loaded.items():
+                if len(_IMG_CACHE) >= _MAX_IMG_CACHE:
+                    _IMG_CACHE.pop(next(iter(_IMG_CACHE)), None)
+                _IMG_CACHE[(bind_key, iid)] = rec
+                result[iid] = rec
+
+    return result
 
 
 def load_template_images_for_send(
@@ -302,7 +366,7 @@ def load_template_images_for_send(
     template_id: Optional[str] = None,
     image_ids: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Nạp dữ liệu ảnh gốc (base64) từ AppConfig theo danh sách image_ids hoặc template_id để gửi qua Pancake."""
+    """Nạp dữ liệu ảnh gốc (base64) từ AppConfig (qua RAM cache) theo image_ids hoặc template_id để gửi qua Pancake."""
     ordered_ids: List[str] = []
     if image_ids:
         for iid in image_ids[:MAX_TEMPLATE_IMAGES]:
@@ -321,29 +385,8 @@ def load_template_images_for_send(
     if not ordered_ids:
         return []
 
-    keys = [f"{TEMPLATE_IMAGE_KEY_PREFIX}{iid}" for iid in ordered_ids]
-    rows = db.query(AppConfig).filter(AppConfig.config_key.in_(keys)).all()
-    by_key = {r.config_key: r.config_value for r in rows if r.config_value}
-
-    result: List[Dict[str, Any]] = []
-    for iid in ordered_ids:
-        raw_val = by_key.get(f"{TEMPLATE_IMAGE_KEY_PREFIX}{iid}")
-        if not raw_val:
-            continue
-        try:
-            parsed = json.loads(raw_val)
-            b64 = str(parsed.get("data_base64") or "").strip()
-            if not b64:
-                continue
-            result.append({
-                "id": iid,
-                "filename": str(parsed.get("filename") or f"{iid}.jpg"),
-                "content_type": str(parsed.get("content_type") or "image/jpeg"),
-                "data_base64": b64,
-            })
-        except Exception:
-            continue
-    return result
+    by_id = _get_cached_template_image_map(db, ordered_ids)
+    return [by_id[iid] for iid in ordered_ids if iid in by_id]
 
 
 def _read_store(db: Session) -> tuple[List[Dict[str, Any]], List[str]]:
@@ -504,19 +547,18 @@ def get_template_image(
     img_id: str,
     db: Session = Depends(get_db),
 ):
-    """Phục vụ ảnh mẫu đã lưu kèm Cache-Control immutable để trình duyệt cache vĩnh viễn."""
+    """Phục vụ ảnh mẫu đã lưu (kèm RAM cache + Cache-Control immutable để tiết kiệm tối đa Neon Egress)."""
     clean_id = img_id.strip()
     if not re.match(r"^tplimg_[a-f0-9]{8,32}$", clean_id):
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
 
-    cfg = db.query(AppConfig).filter(AppConfig.config_key == f"{TEMPLATE_IMAGE_KEY_PREFIX}{clean_id}").first()
-    if not cfg or not cfg.config_value:
+    rec = _get_cached_template_image_map(db, [clean_id]).get(clean_id)
+    if not rec:
         raise HTTPException(status_code=404, detail="Ảnh không tồn tại hoặc đã bị xóa.")
 
     try:
-        parsed = json.loads(cfg.config_value)
-        raw_bytes = base64.b64decode(str(parsed.get("data_base64") or ""), validate=False)
-        ctype = str(parsed.get("content_type") or "image/jpeg")
+        raw_bytes = base64.b64decode(rec["data_base64"], validate=False)
+        ctype = rec["content_type"]
     except Exception:
         raise HTTPException(status_code=500, detail="Không thể đọc dữ liệu ảnh.")
 

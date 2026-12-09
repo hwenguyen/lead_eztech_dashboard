@@ -724,7 +724,7 @@ def get_pages(_: AppUser = Depends(get_current_user), db: Session = Depends(get_
 
 _REMIND_CACHE: Dict[str, Tuple[float, Any]] = {}
 _REMIND_LOCK = threading.Lock()
-_REMIND_TTL = 3600.0  # 60 phút TTL cache (xóa sau mỗi lần ETL) để tiết kiệm tối đa Neon Egress
+_REMIND_TTL = 14400.0  # 4 giờ TTL cache (tự xóa sau mỗi lần ETL / gửi tin) để tiết kiệm tối đa Neon Egress
 
 _LAST_MSG_CACHE: Dict[str, Tuple[float, Optional[str]]] = {}
 _LAST_MSG_LOCK = threading.Lock()
@@ -736,7 +736,7 @@ _TAG_TL_TTL = 3600.0  # 60 phút cache tag_timeline theo từng hội thoại
 
 _DEAL_CACHE: Dict[str, Tuple[float, Any]] = {}
 _DEAL_CACHE_LOCK = threading.Lock()
-_DEAL_CACHE_TTL = 3600.0  # 60 phút cache cho Deal Win (xóa tức thì khi có webhook / sync)
+_DEAL_CACHE_TTL = 14400.0  # 4 giờ cache cho Deal Win (tự xóa khi có webhook / sync / ETL)
 
 
 def clear_remind_cache() -> None:
@@ -802,6 +802,11 @@ def clear_cache():
         _DEAL_CACHE.clear()
     invalidate_deal_entry_cache()
     invalidate_employees_auth_cache()
+    try:
+        from backend.ai_rag import clear_ai_knowledge_cache
+        clear_ai_knowledge_cache()
+    except Exception:
+        pass
     return {"status": "ok", "message": "All metrics, pages, last messages, remind, and deal caches have been cleared."}
 
 @app.post("/api/admin/repair", dependencies=[Depends(verify_admin_secret)])
@@ -1002,9 +1007,10 @@ def get_remind_leads(
                 possible_pids.add(v)
         page_cache_key = canonical_name
 
-    remind_cache_key = f"{clean_tag or 'all'}|{page_cache_key}"
+    emp_scope_key = normalize_text(employee) if (is_personal and employee and employee.strip()) else "all"
+    remind_cache_key = f"{clean_tag or 'all'}|{page_cache_key}|{emp_scope_key}"
 
-    # 1. Cache kết quả theo (tag, page) trong RAM (TTL 60 phút) với single-flight lock:
+    # 1. Cache kết quả theo (tag, page, personal_emp) trong RAM (TTL 4 giờ) với single-flight lock:
     # KHÔNG tải cột JSON tag_timeline (5.2 MB) ở đây; chỉ tải cho 20 dòng trang hiện tại.
     with _REMIND_LOCK:
         now_ts = time.time()
@@ -1013,14 +1019,18 @@ def get_remind_leads(
             ts, cached_rows = _REMIND_CACHE[remind_cache_key]
             if now_ts - ts < _REMIND_TTL:
                 rows = cached_rows
-        elif "all|all" in _REMIND_CACHE:
-            ts, all_cached = _REMIND_CACHE["all|all"]
+        elif "all|all|all" in _REMIND_CACHE:
+            ts, all_cached = _REMIND_CACHE["all|all|all"]
             if now_ts - ts < _REMIND_TTL:
                 rows = all_cached
                 if clean_tag:
                     rows = [r for r in rows if r.status_tag and clean_tag in r.status_tag.lower()]
                 if possible_pids is not None:
                     rows = [r for r in rows if r.page_id in possible_pids]
+        elif f"{clean_tag or 'all'}|{page_cache_key}|all" in _REMIND_CACHE:
+            ts, cached_rows = _REMIND_CACHE[f"{clean_tag or 'all'}|{page_cache_key}|all"]
+            if now_ts - ts < _REMIND_TTL:
+                rows = cached_rows
 
         if rows is None:
             q = db.query(
@@ -1042,7 +1052,27 @@ def get_remind_leads(
                 q = q.filter(FactLeadActivity.status_tag.ilike(f"%{clean_tag}%"))
             if possible_pids is not None:
                 q = q.filter(DimLead.page_id.in_(list(possible_pids)))
-            rows = q.all()
+            # Scope cá nhân (Sale/CSKH): chỉ kéo đúng các hội thoại thuộc nhân viên này thay vì kéo hết 31k+ dòng
+            skip_sql_fetch = False
+            if is_personal and employee and employee.strip():
+                emp_clean = employee.strip()
+                if normalize_text(emp_clean) in ("chua phan cong", "chưa phân công"):
+                    q = q.filter(or_(FactLeadActivity.assigned_users.is_(None), func.trim(FactLeadActivity.assigned_users) == ""))
+                else:
+                    distinct_assigned = [
+                        val for (val,) in db.query(FactLeadActivity.assigned_users).distinct().filter(
+                            FactLeadActivity.assigned_users.isnot(None),
+                            FactLeadActivity.assigned_users != "",
+                        ).all()
+                    ]
+                    matched_vals = [val for val in distinct_assigned if employee_matches_field(val, emp_clean)]
+                    if not matched_vals:
+                        rows = []
+                        skip_sql_fetch = True
+                    else:
+                        q = q.filter(FactLeadActivity.assigned_users.in_(matched_vals))
+            if not skip_sql_fetch:
+                rows = q.all()
             if len(_REMIND_CACHE) >= 50:
                 expired_keys = [k for k, (t, _) in _REMIND_CACHE.items() if now_ts - t >= _REMIND_TTL]
                 for k in expired_keys:
