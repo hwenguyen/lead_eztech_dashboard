@@ -163,3 +163,166 @@ def test_parallel_grading_zip_and_ai_dedup():
         assert by_file["LopK10/HV_B/bai.xlsx"]["status"] == "Sai logic/Sai steps"
         # Do chạy song song tối đa 2 call (hoặc 1 call nhờ dedup cache), nhưng luôn trả đủ kết quả chính xác
         assert call_count["n"] <= 2
+
+
+def _write_real_xlsx_with_data_and_mcode(path: str, sheet_name: str, rows: list, section_m: str) -> None:
+    import openpyxl
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = sheet_name
+    for r in rows:
+        ws.append(r)
+    wb.save(path)
+    wb.close()
+
+    # Chèn customXml/item1.xml chứa DataMashup vào file .xlsx thật
+    mashup_b64 = base64.b64encode(_build_mashup_bytes(section_m)).decode("ascii")
+    xml = f'<DataMashup xmlns="http://schemas.microsoft.com/DataMashup">{mashup_b64}</DataMashup>'
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("customXml/item1.xml", xml.encode("utf-8"))
+
+
+def test_excel_data_table_comparison_exact_and_diff():
+    from backend.btvn_router import _extract_answer_bundle
+
+    ans_m = 'section Section1;\nshared FactSales = let\n    Source = null,\n    Step1 = Table.SelectRows(Source, each [Amount] > 0)\nin\n    Step1;'
+    # HV1 viết M Code khác hoàn toàn nhưng dữ liệu bảng giống hệt (khác thứ tự cột và dòng)
+    hv1_m = 'section Section1;\nshared FactSales = let\n    Source = null,\n    Step1 = Table.Buffer(Table.SelectRows(Source, each [Amount] >= 1))\nin\n    Step1;'
+    hv2_m = 'section Section1;\nshared FactSales = let\n    Source = null,\n    Step1 = Table.SelectRows(Source, each [Amount] > 100)\nin\n    Step1;'
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ans_path = os.path.join(tmp, "answer", "DapAn.xlsx")
+        _write_real_xlsx_with_data_and_mcode(
+            ans_path,
+            "FactSales",
+            [["OrderID", "Customer", "Amount"], [1, "An", 100.0], [2, "Binh", 250.5]],
+            ans_m,
+        )
+        ans_queries, ans_meta = _extract_answer_bundle(ans_path)
+        assert "FactSales" in (ans_meta.get("tables_data") or {})
+
+        in_dir = os.path.join(tmp, "students")
+        # HV1: đổi thứ tự cột & đổi thứ tự dòng nhưng giá trị giống hệt 100%
+        _write_real_xlsx_with_data_and_mcode(
+            os.path.join(in_dir, "HV1.xlsx"),
+            "FactSales",
+            [["Amount", "OrderID", "Customer"], [250.5, 2, "Binh"], [100, 1, "An"]],
+            hv1_m,
+        )
+        # HV2: sai giá trị cột Amount và thiếu 1 dòng
+        _write_real_xlsx_with_data_and_mcode(
+            os.path.join(in_dir, "HV2.xlsx"),
+            "FactSales",
+            [["OrderID", "Customer", "Amount"], [1, "An", 999]],
+            hv2_m,
+        )
+
+        ai_called_for = []
+
+        def fake_batch(tables, api_key=None):
+            for t in tables:
+                ai_called_for.append((t["table_name"], t.get("data_diff_hint", "")))
+            return [
+                {"table_name": t["table_name"], "status": "Sai logic/Sai steps", "feedback": "- Sai điều kiện lọc."}
+                for t in tables
+            ]
+
+        with patch("backend.btvn_router.grade_batch_with_ai", side_effect=fake_batch):
+            records = _run_grading_pipeline(in_dir, ans_queries, api_key="fake-key", answer_meta=ans_meta)
+
+        by_file = {r["student_file"]: r for r in records}
+        # HV1 khớp 100% dữ liệu -> Đúng hoàn toàn và KHÔNG gọi AI
+        assert by_file["HV1.xlsx"]["status"] == "Đúng hoàn toàn"
+        assert by_file["HV1.xlsx"]["data_check"]["is_exact_match"] is True
+        # HV2 lệch dữ liệu -> gọi AI kèm data_diff_hint và báo lệch dòng/cột
+        assert by_file["HV2.xlsx"]["status"] == "Sai logic/Sai steps"
+        assert by_file["HV2.xlsx"]["data_check"]["is_exact_match"] is False
+        assert "Amount" in by_file["HV2.xlsx"]["data_check"]["diff_columns"]
+        assert len(ai_called_for) == 1
+        assert "Lệch số dòng" in ai_called_for[0][1]
+
+
+def test_pbip_schema_dax_and_relationships():
+    from backend.btvn_router import _extract_answer_bundle
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # Tạo đáp án PBIP (.SemanticModel)
+        ans_sm = os.path.join(tmp, "ans", "Bai1.SemanticModel", "definition")
+        os.makedirs(os.path.join(ans_sm, "tables"), exist_ok=True)
+        with open(os.path.join(ans_sm, "tables", "FactSales.tmdl"), "w", encoding="utf-8") as f:
+            f.write(
+                "table FactSales\n"
+                "\tmeasure 'Total Sales' = SUM(FactSales[Amount])\n"
+                "\tmeasure 'Order Count' = COUNTROWS(FactSales)\n"
+                "\tcolumn OrderID\n\t\tdataType: int64\n"
+                "\tcolumn Amount\n\t\tdataType: double\n"
+                "\tpartition p = m\n\t\tsource =\n\t\t\tlet\n\t\t\t    Source = null,\n\t\t\t    Step1 = Table.SelectRows(Source, each [Amount] > 0)\n\t\t\tin\n\t\t\t    Step1\n"
+            )
+        with open(os.path.join(ans_sm, "relationships.tmdl"), "w", encoding="utf-8") as f:
+            f.write("relationship r1\n\tfromColumn: FactSales.CustomerID\n\ttoColumn: DimCustomer.CustomerID\n")
+
+        ans_queries, ans_meta = _extract_answer_bundle(os.path.join(tmp, "ans"))
+        assert "FactSales" in (ans_meta.get("model_schema") or {}).get("tables", {})
+        assert len((ans_meta.get("model_schema") or {}).get("relationships", [])) == 1
+
+        # Học viên viết M Code GIỐNG HỆT đáp án, nhưng sai công thức Total Sales, thiếu Order Count, và thiếu Relationship
+        hv_sm = os.path.join(tmp, "students", "HV_PBIP.SemanticModel", "definition")
+        os.makedirs(os.path.join(hv_sm, "tables"), exist_ok=True)
+        with open(os.path.join(hv_sm, "tables", "FactSales.tmdl"), "w", encoding="utf-8") as f:
+            f.write(
+                "table FactSales\n"
+                "\tmeasure 'Total Sales' = AVERAGE(FactSales[Amount])\n"
+                "\tcolumn OrderID\n\t\tdataType: int64\n"
+                "\tcolumn Amount\n\t\tdataType: string\n"
+                "\tpartition p = m\n\t\tsource =\n\t\t\tlet\n\t\t\t    Source = null,\n\t\t\t    Step1 = Table.SelectRows(Source, each [Amount] > 0)\n\t\t\tin\n\t\t\t    Step1\n"
+            )
+
+        records = _run_grading_pipeline(os.path.join(tmp, "students"), ans_queries, api_key="", answer_meta=ans_meta)
+        by_table = {r["table_name"]: r for r in records}
+        assert by_table["FactSales"]["status"] == "Sai logic/Sai steps"
+        s_chk = by_table["FactSales"]["schema_check"]
+        assert s_chk["is_match"] is False
+        assert "Order Count" in s_chk["missing_measures"]
+        assert any(dm["name"] == "Total Sales" for dm in s_chk["diff_measures"])
+        assert any("Amount" in d for d in s_chk["dtype_mismatches"])
+        assert "[Model: Relationships]" in by_table
+        assert by_table["[Model: Relationships]"]["status"] == "Sai logic/Sai steps"
+
+
+def test_pbit_datamodelschema_extraction():
+    from backend.btvn_router import extract_pbi_file_full
+
+    schema_json = {
+        "model": {
+            "tables": [
+                {
+                    "name": "FactOrders",
+                    "columns": [{"name": "OrderID", "dataType": "int64"}],
+                    "measures": [{"name": "Revenue", "expression": "SUM(FactOrders[Amount])"}],
+                    "partitions": [
+                        {
+                            "source": {
+                                "type": "m",
+                                "expression": ["let", "    Source = null", "in", "    Source"],
+                            }
+                        }
+                    ],
+                }
+            ],
+            "relationships": [
+                {"fromTable": "FactOrders", "fromColumn": "CustID", "toTable": "DimCust", "toColumn": "CustID"}
+            ],
+        }
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        pbit_path = os.path.join(tmp, "demo.pbit")
+        with zipfile.ZipFile(pbit_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("DataModelSchema", json.dumps(schema_json).encode("utf-16-le"))
+
+        queries, _, schema = extract_pbi_file_full(pbit_path, "demo.pbit")
+        assert "FactOrders" in queries
+        assert "FactOrders" in schema["tables"]
+        assert len(schema["relationships"]) == 1
+

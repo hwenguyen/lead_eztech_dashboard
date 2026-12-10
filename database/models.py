@@ -279,6 +279,7 @@ class BtvnAnswerFile(Base):
     session_number = Column(Integer, nullable=False)
     file_path = Column(String, nullable=False)
     queries_json = Column(JSON, nullable=True)  # Lưu trực tiếp dict {table_name: m_code} trong DB để không mất khi restart server
+    model_meta_json = Column(JSON, nullable=True)  # Lưu snapshot bảng dữ liệu Excel (tables_data) hoặc Schema/DAX/Relationship (model_schema)
     created_at = Column(DateTime, default=get_vn_now)
 
 

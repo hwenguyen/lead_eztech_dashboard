@@ -20,6 +20,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from backend.ai_rag import get_gemini_api_key
+from backend.btvn_compare import (
+    compare_excel_table_snapshots,
+    compare_full_model_schemas,
+    extract_datamodel_schema_from_zip,
+    extract_excel_tables_snapshot,
+    extract_pbip_model_schema,
+    find_matching_table_snapshot,
+)
 from backend.btvn_grader import (
     grade_batch_with_ai,
     grade_with_ai,
@@ -265,31 +273,37 @@ def extract_excel_mcode(xlsx_path: str, file_name: str = "") -> tuple:
         return {}, creator
 
 
-def extract_pbix_mcode(pbix_path: str, file_name: str) -> tuple:
-    creator = extract_creator(pbix_path, file_name)
+def extract_pbi_file_full(file_path: str, file_name: str) -> Tuple[Dict[str, str], str, dict]:
+    """Trích xuất (m_queries, creator, model_schema) từ .pbit hoặc .pbix.
+    - Pure Python đọc DataModelSchema (JSON UTF-16LE trong .pbit / .pbix không nén VertiPaq) -> lấy đủ M Code + Schema/DAX/Relationship ngay trên Linux/Render.
+    - Nếu thiếu M Code, đọc tiếp DataMashup bằng pure Python.
+    - Nếu vẫn thiếu và có cài pbi-tools (Windows), tự động convert sang .pbip tạm (TMDL) để lấy đủ M Code + Schema/DAX/Relationship.
+    """
+    creator = extract_creator(file_path, file_name)
+    queries, model_schema = extract_datamodel_schema_from_zip(file_path)
 
-    # Cách 1 (Pure Python - chạy nhanh trên cả Linux/Render & Windows): Đọc trực tiếp DataMashup trong .pbix
-    try:
-        with zipfile.ZipFile(pbix_path, "r") as zf:
-            mashup_entry = next((n for n in zf.namelist() if n.lower() == "datamashup"), None)
-            if mashup_entry:
-                queries = _parse_section1_m_from_mashup(zf.read(mashup_entry))
-                if queries:
-                    return queries, creator
-    except Exception as e:
-        logger.debug(f"[BTVN] Direct DataMashup parse failed for {file_name}: {e}")
+    if not queries:
+        try:
+            with zipfile.ZipFile(file_path, "r") as zf:
+                mashup_entry = next((n for n in zf.namelist() if n.lower() == "datamashup"), None)
+                if mashup_entry:
+                    queries = _parse_section1_m_from_mashup(zf.read(mashup_entry))
+        except Exception as e:
+            logger.debug(f"[BTVN] Direct DataMashup parse failed for {file_name}: {e}")
 
-    # Cách 2 (Fallback trên Windows nếu cài pbi-tools cho .pbix chuẩn nén mới)
+    if queries and model_schema.get("tables"):
+        return queries, creator, model_schema
+
+    # Fallback: tự convert bằng pbi-tools nếu server/máy có cài pbi-tools
     pbi_tools_bin = os.getenv("PBI_TOOLS_PATH", "pbi-tools")
     if not shutil.which(pbi_tools_bin) and not os.path.exists(pbi_tools_bin):
-        return {}, creator
+        return queries, creator, model_schema
 
-    queries: Dict[str, str] = {}
     temp_workspace = tempfile.mkdtemp()
     try:
-        base_name = os.path.basename(file_name or pbix_path)
+        base_name = os.path.basename(file_name or file_path)
         temp_pbix_path = os.path.join(temp_workspace, base_name)
-        shutil.copy2(pbix_path, temp_pbix_path)
+        shutil.copy2(file_path, temp_pbix_path)
 
         subprocess.run(
             [pbi_tools_bin, "extract", temp_pbix_path, "-modelSerialization", "Tmdl"],
@@ -301,11 +315,21 @@ def extract_pbix_mcode(pbix_path: str, file_name: str) -> tuple:
 
         extracted_root = os.path.join(temp_workspace, os.path.splitext(base_name)[0])
         if os.path.isdir(extracted_root):
-            queries, _ = extract_pbip_mcode(extracted_root)
+            tmdl_queries, _ = extract_pbip_mcode(extracted_root)
+            tmdl_schema = extract_pbip_model_schema(extracted_root)
+            if tmdl_queries:
+                queries = tmdl_queries
+            if tmdl_schema.get("tables") or tmdl_schema.get("relationships"):
+                model_schema = tmdl_schema
     except Exception as e:
-        logger.warning(f"[BTVN] pbi-tools fallback error ({file_name}): {e}")
+        logger.warning(f"[BTVN] pbi-tools auto-convert error ({file_name}): {e}")
     finally:
         shutil.rmtree(temp_workspace, ignore_errors=True)
+    return queries, creator, model_schema
+
+
+def extract_pbix_mcode(pbix_path: str, file_name: str) -> tuple:
+    queries, creator, _ = extract_pbi_file_full(pbix_path, file_name)
     return queries, creator
 
 
@@ -545,9 +569,17 @@ def process_queries_for_records(
     api_key: Optional[str] = None,
     ai_cache: Optional[Dict[Tuple[str, str], dict]] = None,
     ai_cache_lock: Optional[threading.Lock] = None,
+    student_tables_data: Optional[Dict[str, dict]] = None,
+    answer_tables_data: Optional[Dict[str, dict]] = None,
+    student_schema: Optional[dict] = None,
+    answer_schema: Optional[dict] = None,
 ):
     valid_s_queries = filter_queries(student_queries)
-    file_type_label = "Power BI Project (.pbip)" if file_type == ".pbip" else ("Power BI" if file_type == ".pbix" else "Excel")
+    file_type_label = (
+        "Power BI Project (.pbip)"
+        if file_type == ".pbip"
+        else ("Power BI Template (.pbit)" if file_type == ".pbit" else ("Power BI" if file_type == ".pbix" else "Excel"))
+    )
 
     def _cache_get(k: Tuple[str, str]) -> Optional[dict]:
         if ai_cache is None:
@@ -679,6 +711,13 @@ def process_queries_for_records(
     tier_a = []
     tier_c = []
     unmatched = []
+    data_checks_by_table: Dict[str, dict] = {}
+    table_mapping: Dict[str, str] = {s_n: a_n for s_n, a_n, _ in pairs}
+
+    # So sánh Schema / DAX / Relationships cho PBIP / PBIT / PBIX nếu cả hai phía có metadata
+    schema_comparison = None
+    if student_schema and answer_schema and (answer_schema.get("tables") or answer_schema.get("relationships")):
+        schema_comparison = compare_full_model_schemas(student_schema, answer_schema, table_mapping=table_mapping)
 
     for s_name, f_steps in valid_s_queries.items():
         match = next((p for p in pairs if p[0] == s_name), None)
@@ -689,21 +728,59 @@ def process_queries_for_records(
         a_name = match[1]
         expected_mcode = answer_queries[a_name]
 
+        # So sánh trực tiếp dữ liệu bảng Excel (nếu có)
+        d_check = None
+        if student_tables_data and answer_tables_data:
+            s_snap_match = find_matching_table_snapshot(s_name, student_tables_data)
+            a_snap_match = find_matching_table_snapshot(a_name, answer_tables_data)
+            if s_snap_match and a_snap_match:
+                d_check = compare_excel_table_snapshots(s_snap_match[1], a_snap_match[1])
+                data_checks_by_table[s_name] = d_check
+
         name_reminder = ""
         if s_name.lower() != a_name.lower():
             name_reminder = f"\n- Lưu ý: Chị nhớ đổi lại tên bảng thành '{a_name}' cho đúng yêu cầu nhé!"
 
         if clean_code_for_compare(f_steps) == clean_code_for_compare(expected_mcode):
-            tier_a.append((s_name, a_name, f_steps, expected_mcode, name_reminder))
+            tier_a.append((s_name, a_name, f_steps, expected_mcode, name_reminder, False))
             continue
 
         _, _, is_identical = get_diff_feedback(f_steps, expected_mcode)
         if is_identical:
-            tier_a.append((s_name, a_name, f_steps, expected_mcode, name_reminder))
+            tier_a.append((s_name, a_name, f_steps, expected_mcode, name_reminder, False))
+        elif d_check and d_check.get("is_exact_match"):
+            # Dù M Code khác cách viết, bảng dữ liệu đầu ra khớp 100% -> Đúng hoàn toàn (không tốn AI)
+            tier_a.append((s_name, a_name, f_steps, expected_mcode, name_reminder, True))
         else:
             tier_c.append((s_name, a_name, f_steps, expected_mcode, name_reminder))
 
-    for s_name, a_name, f_steps, expected_mcode, name_reminder in tier_a:
+    def _apply_schema_check(table_name: str, status: str, feedback: str) -> Tuple[str, str, Optional[dict]]:
+        if not schema_comparison:
+            return status, feedback, None
+        s_chk = (schema_comparison.get("table_checks") or {}).get(table_name)
+        if not s_chk:
+            return status, feedback, None
+        if not s_chk.get("is_match"):
+            issue_lines = "\n".join(f"- Schema/DAX: {iss}" for iss in (s_chk.get("issues") or []))
+            if status.startswith("Đúng hoàn toàn"):
+                status = "Sai logic/Sai steps"
+                feedback = issue_lines
+            else:
+                feedback = f"{feedback}\n{issue_lines}" if feedback else issue_lines
+        return status, feedback, s_chk
+
+    for s_name, a_name, f_steps, expected_mcode, name_reminder, matched_by_data in tier_a:
+        d_check = data_checks_by_table.get(s_name)
+        status = "Đúng hoàn toàn"
+        if matched_by_data and d_check:
+            feedback = f"- Bài làm cho kết quả dữ liệu bảng đầu ra chính xác 100% ({d_check['answer_rows']} dòng × {d_check['answer_cols']} cột).{name_reminder}"
+        else:
+            feedback = f"- Bài làm đã thực hiện chính xác các bước.{name_reminder}"
+            if d_check and not d_check.get("is_exact_match"):
+                status = "Đúng hoàn toàn (Lệch cực nhỏ)"
+                feedback += f"\n- Lưu ý dữ liệu bảng đầu ra đang lệch ({d_check['summary']}). Chị nhớ bấm Refresh lại bảng nhé!"
+
+        status, feedback, s_chk = _apply_schema_check(s_name, status, feedback)
         records.append(
             {
                 "id": f"{display_name}_{s_name}",
@@ -711,11 +788,13 @@ def process_queries_for_records(
                 "creator": creator,
                 "file_type": file_type_label,
                 "table_name": s_name,
-                "status": "Đúng hoàn toàn",
-                "feedback": f"- Bài làm đã thực hiện chính xác các bước.{name_reminder}",
+                "status": status,
+                "feedback": feedback,
                 "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
                 "expected_code": format_mcode_for_ui(remove_annotations(remove_source_lines(expected_mcode))),
-                "diff_msg": "",
+                "diff_msg": " [Khớp 100% dữ liệu bảng]" if matched_by_data else "",
+                "data_check": d_check,
+                "schema_check": s_chk,
             }
         )
 
@@ -723,12 +802,21 @@ def process_queries_for_records(
         cached_results: Dict[str, dict] = {}
         batch_input = []
         for s_name, a_name, f_steps, expected_mcode, _ in tier_c:
+            d_check = data_checks_by_table.get(s_name)
+            diff_hint = d_check["summary"] if (d_check and not d_check.get("is_exact_match")) else ""
             ckey = (clean_code_for_compare(f_steps), clean_code_for_compare(expected_mcode))
-            hit = _cache_get(ckey)
+            hit = _cache_get(ckey) if not diff_hint else None
             if hit:
                 cached_results[s_name] = hit
             else:
-                batch_input.append({"table_name": s_name, "student_code": f_steps, "expected_code": expected_mcode})
+                batch_input.append(
+                    {
+                        "table_name": s_name,
+                        "student_code": f_steps,
+                        "expected_code": expected_mcode,
+                        "data_diff_hint": diff_hint,
+                    }
+                )
 
         ai_results_map: Dict[str, dict] = {}
         if batch_input:
@@ -743,13 +831,15 @@ def process_queries_for_records(
                 logger.warning(f"[Batch AI] Lỗi: {e}")
 
         for s_name, a_name, f_steps, expected_mcode, name_reminder in tier_c:
+            d_check = data_checks_by_table.get(s_name)
             ai_result = cached_results.get(s_name) or ai_results_map.get(s_name.strip().lower())
 
             if ai_result and "status" in ai_result and "feedback" in ai_result:
                 status = ai_result["status"]
                 feedback = ai_result["feedback"]
-                ckey = (clean_code_for_compare(f_steps), clean_code_for_compare(expected_mcode))
-                _cache_set(ckey, {"status": status, "feedback": feedback})
+                if not d_check or d_check.get("is_exact_match"):
+                    ckey = (clean_code_for_compare(f_steps), clean_code_for_compare(expected_mcode))
+                    _cache_set(ckey, {"status": status, "feedback": feedback})
                 if name_reminder:
                     feedback += name_reminder
                 diff_msg = " [AI]"
@@ -762,6 +852,12 @@ def process_queries_for_records(
                     f"{diff_msg}{name_reminder}\n- Cách sửa: Bạn hãy xem lại và chỉnh sửa nhé!"
                 )
 
+            if d_check and not d_check.get("is_exact_match"):
+                feedback += f"\n- Đối chiếu dữ liệu bảng: {d_check['summary']}"
+                if status == "Đúng hoàn toàn":
+                    status = "Sai logic/Sai steps"
+
+            status, feedback, s_chk = _apply_schema_check(s_name, status, feedback)
             records.append(
                 {
                     "id": f"{display_name}_{s_name}",
@@ -774,6 +870,8 @@ def process_queries_for_records(
                     "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
                     "expected_code": format_mcode_for_ui(remove_annotations(remove_source_lines(expected_mcode))),
                     "diff_msg": diff_msg,
+                    "data_check": d_check,
+                    "schema_check": s_chk,
                 }
             )
 
@@ -795,8 +893,93 @@ def process_queries_for_records(
                 "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
                 "expected_code": "",
                 "diff_msg": "",
+                "data_check": None,
+                "schema_check": None,
             }
         )
+
+    # Bổ sung kiểm tra cấp Mô hình cho PBIP/PBIT: Bảng Measure thuần không có M Code + Relationships
+    if schema_comparison:
+        extra_table_checks = schema_comparison.get("table_checks") or {}
+        for t_name, s_chk in extra_table_checks.items():
+            if t_name in valid_s_queries:
+                continue
+            status = "Đúng hoàn toàn" if s_chk.get("is_match") else "Sai logic/Sai steps"
+            feedback = (
+                "- Schema & công thức DAX của bảng đã chính xác."
+                if s_chk.get("is_match")
+                else "\n".join(f"- {iss}" for iss in (s_chk.get("issues") or []))
+            )
+            records.append(
+                {
+                    "id": f"{display_name}_schema_{t_name}",
+                    "student_file": display_name,
+                    "creator": creator,
+                    "file_type": file_type_label,
+                    "table_name": f"{t_name} (Schema/DAX)",
+                    "status": status,
+                    "feedback": feedback,
+                    "student_code": "",
+                    "expected_code": "",
+                    "diff_msg": " [Schema/DAX]",
+                    "data_check": None,
+                    "schema_check": s_chk,
+                }
+            )
+
+        rel_check = schema_comparison.get("relationship_check") or {}
+        missing_model_tables = schema_comparison.get("missing_model_tables") or []
+        has_rel_answer = (rel_check.get("answer_count") or 0) > 0
+        if (has_rel_answer and not rel_check.get("is_match")) or missing_model_tables:
+            model_issues: List[str] = []
+            if missing_model_tables:
+                model_issues.append(f"- Thiếu bảng trong Model: {', '.join(missing_model_tables[:6])}")
+            for iss in rel_check.get("issues") or []:
+                model_issues.append(f"- {iss}")
+            records.append(
+                {
+                    "id": f"{display_name}_model_relationships",
+                    "student_file": display_name,
+                    "creator": creator,
+                    "file_type": file_type_label,
+                    "table_name": "[Model: Relationships]",
+                    "status": "Sai logic/Sai steps",
+                    "feedback": "\n".join(model_issues),
+                    "student_code": "",
+                    "expected_code": "",
+                    "diff_msg": " [Model]",
+                    "data_check": None,
+                    "schema_check": {
+                        "is_match": False,
+                        "issues": rel_check.get("issues") or [],
+                        "summary": rel_check.get("summary") or "",
+                        "relationship_check": rel_check,
+                        "missing_model_tables": missing_model_tables,
+                    },
+                }
+            )
+        elif has_rel_answer and rel_check.get("is_match"):
+            records.append(
+                {
+                    "id": f"{display_name}_model_relationships",
+                    "student_file": display_name,
+                    "creator": creator,
+                    "file_type": file_type_label,
+                    "table_name": "[Model: Relationships]",
+                    "status": "Đúng hoàn toàn",
+                    "feedback": f"- Đã nối chính xác {rel_check.get('answer_count')} Relationship trong mô hình.",
+                    "student_code": "",
+                    "expected_code": "",
+                    "diff_msg": " [Model]",
+                    "data_check": None,
+                    "schema_check": {
+                        "is_match": True,
+                        "issues": [],
+                        "summary": rel_check.get("summary") or "",
+                        "relationship_check": rel_check,
+                    },
+                }
+            )
 
 
 def _discover_submission_items(temp_input: str) -> List[Tuple[str, str, str]]:
@@ -853,10 +1036,10 @@ def _discover_submission_items(temp_input: str) -> List[Tuple[str, str, str]]:
                 items.append((".pbip", root_dir, display_name))
                 continue
 
-        # 3. Nhận diện file đơn lẻ .pbix / .xlsx
+        # 3. Nhận diện file đơn lẻ .pbix / .pbit / .xlsx
         for fname in clean_files:
             ext = os.path.splitext(fname)[1].lower()
-            if ext not in (".pbix", ".xlsx"):
+            if ext not in (".pbix", ".pbit", ".xlsx"):
                 continue
             file_path = os.path.join(root_dir, fname)
             if _under_pbip(file_path):
@@ -867,44 +1050,75 @@ def _discover_submission_items(temp_input: str) -> List[Tuple[str, str, str]]:
     return items
 
 
-def _extract_queries_from_path(target_path: str) -> Dict[str, str]:
-    extracted: Dict[str, str] = {}
+def _extract_answer_bundle(target_path: str) -> Tuple[Dict[str, str], dict]:
+    """Trích xuất (m_queries, model_meta) từ file/thư mục đáp án.
+    model_meta = {"tables_data": {sheet: snapshot}, "model_schema": {"tables": ..., "relationships": ...}}
+    """
+    extracted_queries: Dict[str, str] = {}
+    tables_data: Dict[str, dict] = {}
+    model_tables: Dict[str, dict] = {}
+    model_rels: List[dict] = []
+
+    def _merge_schema(schema: dict) -> None:
+        if not schema:
+            return
+        model_tables.update(schema.get("tables") or {})
+        model_rels.extend(schema.get("relationships") or [])
+
     if os.path.isdir(target_path):
         _expand_zips_in_dir(target_path)
         if target_path.lower().endswith(PBIP_DIR_SUFFIXES):
             q, _ = extract_pbip_mcode(target_path)
             for k, v in q.items():
                 if v and not v.isspace():
-                    extracted[k] = v
+                    extracted_queries[k] = v
+            _merge_schema(extract_pbip_model_schema(target_path))
         else:
             for item_type, item_path, display_name in _discover_submission_items(target_path):
                 if item_type == ".pbip":
                     q, _ = extract_pbip_mcode(item_path)
-                elif item_type == ".pbix":
-                    q, _ = extract_pbix_mcode(item_path, display_name)
+                    _merge_schema(extract_pbip_model_schema(item_path))
+                elif item_type in (".pbix", ".pbit"):
+                    q, _, sc = extract_pbi_file_full(item_path, display_name)
+                    _merge_schema(sc)
                 else:
                     q, _ = extract_excel_mcode(item_path, display_name)
+                    tables_data.update(extract_excel_tables_snapshot(item_path))
                 for k, v in q.items():
                     if v and not v.isspace():
-                        extracted[k] = v
+                        extracted_queries[k] = v
     elif os.path.isfile(target_path):
         ext = os.path.splitext(target_path)[1].lower()
         q = {}
-        if ext == ".pbix":
-            q, _ = extract_pbix_mcode(target_path, os.path.basename(target_path))
+        if ext in (".pbix", ".pbit"):
+            q, _, sc = extract_pbi_file_full(target_path, os.path.basename(target_path))
+            _merge_schema(sc)
         elif ext == ".xlsx":
             q, _ = extract_excel_mcode(target_path, target_path)
+            tables_data.update(extract_excel_tables_snapshot(target_path))
         elif ext == ".zip":
             tmp_dir = tempfile.mkdtemp()
             try:
                 _extract_zip_safely(target_path, tmp_dir)
-                return _extract_queries_from_path(tmp_dir)
+                return _extract_answer_bundle(tmp_dir)
             finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
         for k, v in q.items():
             if v and not v.isspace():
-                extracted[k] = v
-    return filter_queries(extracted)
+                extracted_queries[k] = v
+
+    model_meta: dict = {}
+    if tables_data:
+        model_meta["tables_data"] = tables_data
+    if model_tables or model_rels:
+        model_meta["model_schema"] = {"tables": model_tables, "relationships": model_rels}
+
+    return filter_queries(extracted_queries), model_meta
+
+
+def _extract_queries_from_path(target_path: str) -> Dict[str, str]:
+    queries, _ = _extract_answer_bundle(target_path)
+    return queries
 
 
 def _grade_single_item(
@@ -913,15 +1127,19 @@ def _grade_single_item(
     api_key: str,
     ai_cache: Dict[Tuple[str, str], dict],
     ai_cache_lock: threading.Lock,
+    answer_meta: Optional[dict] = None,
 ) -> List[Dict[str, Any]]:
     item_type, item_path, display_name = item
     item_records: List[Dict[str, Any]] = []
+    answer_tables_data = (answer_meta or {}).get("tables_data") or {}
+    answer_schema = (answer_meta or {}).get("model_schema") or {}
 
     if item_type == ".pbip":
         queries, creator = extract_pbip_mcode(item_path)
+        student_schema = extract_pbip_model_schema(item_path)
         if creator == "Unknown":
             creator = extract_creator("", display_name)
-        if not queries:
+        if not queries and not (student_schema.get("tables") or student_schema.get("relationships")):
             item_records.append(
                 {
                     "id": f"{display_name}_error",
@@ -938,25 +1156,106 @@ def _grade_single_item(
             )
             return item_records
         process_queries_for_records(
-            queries, answer_queries, display_name, ".pbip", item_records, creator, api_key=api_key, ai_cache=ai_cache, ai_cache_lock=ai_cache_lock
+            queries,
+            answer_queries,
+            display_name,
+            ".pbip",
+            item_records,
+            creator,
+            api_key=api_key,
+            ai_cache=ai_cache,
+            ai_cache_lock=ai_cache_lock,
+            student_schema=student_schema,
+            answer_schema=answer_schema,
         )
         return item_records
 
-    if item_type == ".pbix":
-        queries, creator = extract_pbix_mcode(item_path, display_name)
-    else:
-        queries, creator = extract_excel_mcode(item_path, display_name)
+    if item_type in (".pbix", ".pbit"):
+        queries, creator, student_schema = extract_pbi_file_full(item_path, display_name)
+        if not queries and not (student_schema.get("tables") or student_schema.get("relationships")):
+            item_records.append(
+                {
+                    "id": f"{display_name}_error",
+                    "student_file": display_name,
+                    "creator": creator,
+                    "file_type": "Power BI Template (.pbit)" if item_type == ".pbit" else "Power BI",
+                    "table_name": "(Không có Query)",
+                    "status": "Lỗi/Không có Code",
+                    "feedback": "Không thể trích xuất M Code từ file này (file .pbix nén VertiPaq trên Linux cần lưu sang .pbit hoặc .pbip để đọc đầy đủ).",
+                    "student_code": "",
+                    "expected_code": "",
+                    "diff_msg": "",
+                }
+            )
+            return item_records
+        process_queries_for_records(
+            queries,
+            answer_queries,
+            display_name,
+            item_type,
+            item_records,
+            creator,
+            api_key=api_key,
+            ai_cache=ai_cache,
+            ai_cache_lock=ai_cache_lock,
+            student_schema=student_schema,
+            answer_schema=answer_schema,
+        )
+        return item_records
+
+    # Excel (.xlsx): trích cả M Code và dữ liệu các bảng trên sheet
+    queries, creator = extract_excel_mcode(item_path, display_name)
+    student_tables_data = extract_excel_tables_snapshot(item_path) if answer_tables_data else {}
 
     if not queries:
+        # Nếu không có M Code nhưng có bảng dữ liệu & đáp án có bảng dữ liệu -> vẫn đối chiếu dữ liệu bảng trực tiếp
+        if student_tables_data and answer_tables_data:
+            for a_sheet, a_snap in answer_tables_data.items():
+                s_match = find_matching_table_snapshot(a_sheet, student_tables_data)
+                if not s_match:
+                    item_records.append(
+                        {
+                            "id": f"{display_name}_sheet_{a_sheet}",
+                            "student_file": display_name,
+                            "creator": creator,
+                            "file_type": "Excel",
+                            "table_name": f"{a_sheet} (Dữ liệu bảng)",
+                            "status": "Sai logic/Sai steps",
+                            "feedback": f"- Thiếu sheet/bảng dữ liệu '{a_sheet}' trong file Excel.",
+                            "student_code": "",
+                            "expected_code": "",
+                            "diff_msg": " [Dữ liệu bảng]",
+                            "data_check": None,
+                        }
+                    )
+                    continue
+                d_chk = compare_excel_table_snapshots(s_match[1], a_snap)
+                item_records.append(
+                    {
+                        "id": f"{display_name}_sheet_{a_sheet}",
+                        "student_file": display_name,
+                        "creator": creator,
+                        "file_type": "Excel",
+                        "table_name": f"{s_match[0]} (Dữ liệu bảng)",
+                        "status": "Đúng hoàn toàn" if d_chk["is_exact_match"] else "Sai logic/Sai steps",
+                        "feedback": f"- {d_chk['summary']} (File không chứa Power Query M Code).",
+                        "student_code": "",
+                        "expected_code": "",
+                        "diff_msg": " [Dữ liệu bảng]",
+                        "data_check": d_chk,
+                    }
+                )
+            return item_records
+
         item_records.append(
             {
                 "id": f"{display_name}_error",
                 "student_file": display_name,
                 "creator": creator,
-                "file_type": "Power BI" if item_type == ".pbix" else "Excel",
+                "file_type": "Excel",
                 "table_name": "(Không có Query)",
                 "status": "Lỗi/Không có Code",
-                "feedback": "Không thể trích xuất M Code từ file này (file không có Power Query hoặc định dạng nén mới cần chuyển sang .pbip/.xlsx).",
+                "feedback": "Không thể trích xuất M Code từ file Excel này.",
                 "student_code": "",
                 "expected_code": "",
                 "diff_msg": "",
@@ -965,12 +1264,27 @@ def _grade_single_item(
         return item_records
 
     process_queries_for_records(
-        queries, answer_queries, display_name, item_type, item_records, creator, api_key=api_key, ai_cache=ai_cache, ai_cache_lock=ai_cache_lock
+        queries,
+        answer_queries,
+        display_name,
+        item_type,
+        item_records,
+        creator,
+        api_key=api_key,
+        ai_cache=ai_cache,
+        ai_cache_lock=ai_cache_lock,
+        student_tables_data=student_tables_data,
+        answer_tables_data=answer_tables_data,
     )
     return item_records
 
 
-def _run_grading_pipeline(temp_input: str, answer_queries: Dict[str, str], api_key: str) -> List[Dict[str, Any]]:
+def _run_grading_pipeline(
+    temp_input: str,
+    answer_queries: Dict[str, str],
+    api_key: str,
+    answer_meta: Optional[dict] = None,
+) -> List[Dict[str, Any]]:
     _expand_zips_in_dir(temp_input)
     items = _discover_submission_items(temp_input)
     if not items:
@@ -980,13 +1294,13 @@ def _run_grading_pipeline(temp_input: str, answer_queries: Dict[str, str], api_k
     ai_cache_lock = threading.Lock()
 
     if len(items) == 1:
-        return _grade_single_item(items[0], answer_queries, api_key, ai_cache, ai_cache_lock)
+        return _grade_single_item(items[0], answer_queries, api_key, ai_cache, ai_cache_lock, answer_meta=answer_meta)
 
     workers = min(MAX_GRADE_WORKERS, len(items))
     records: List[Dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [
-            executor.submit(_grade_single_item, item, answer_queries, api_key, ai_cache, ai_cache_lock)
+            executor.submit(_grade_single_item, item, answer_queries, api_key, ai_cache, ai_cache_lock, answer_meta)
             for item in items
         ]
         for fut in futures:
@@ -1021,17 +1335,27 @@ async def grade_upload(
 
     try:
         answer_queries: Dict[str, str] = {}
+        answer_meta: dict = {}
         if answer_file_id:
             ans_record = db.query(BtvnAnswerFile).filter(BtvnAnswerFile.id == answer_file_id).first()
             if ans_record:
-                if ans_record.queries_json and isinstance(ans_record.queries_json, dict) and len(ans_record.queries_json) > 0:
+                has_queries = bool(ans_record.queries_json and isinstance(ans_record.queries_json, dict) and len(ans_record.queries_json) > 0)
+                has_meta = bool(ans_record.model_meta_json and isinstance(ans_record.model_meta_json, dict) and len(ans_record.model_meta_json) > 0)
+                if has_queries:
                     answer_queries = filter_queries(dict(ans_record.queries_json))
-                elif os.path.exists(ans_record.file_path):
-                    answer_queries = await asyncio.to_thread(_extract_queries_from_path, ans_record.file_path)
-                    if answer_queries:
-                        ans_record.queries_json = answer_queries
+                if has_meta:
+                    answer_meta = dict(ans_record.model_meta_json)
+                if (not has_queries or not has_meta) and os.path.exists(ans_record.file_path):
+                    q_ext, m_ext = await asyncio.to_thread(_extract_answer_bundle, ans_record.file_path)
+                    if q_ext and not has_queries:
+                        answer_queries = q_ext
+                        ans_record.queries_json = q_ext
+                    if m_ext and not has_meta:
+                        answer_meta = m_ext
+                        ans_record.model_meta_json = m_ext
+                    if q_ext or m_ext:
                         db.commit()
-                else:
+                elif not has_queries and not has_meta:
                     raise HTTPException(
                         status_code=400,
                         detail=f"File đáp án '[{ans_record.course}] Buổi {ans_record.session_number}' không còn tồn tại trên server và chưa có dữ liệu M Code trong DB. Vui lòng upload lại đáp án.",
@@ -1047,7 +1371,7 @@ async def grade_upload(
                 content = await ans.read()
                 with open(ans_path, "wb") as f:
                     f.write(content)
-            answer_queries = await asyncio.to_thread(_extract_queries_from_path, temp_dapan)
+            answer_queries, answer_meta = await asyncio.to_thread(_extract_answer_bundle, temp_dapan)
 
         for sf in student_files:
             if not sf.filename:
@@ -1060,11 +1384,11 @@ async def grade_upload(
             with open(sf_path, "wb") as f:
                 f.write(content)
 
-        records = await asyncio.to_thread(_run_grading_pipeline, temp_input, answer_queries, api_key)
+        records = await asyncio.to_thread(_run_grading_pipeline, temp_input, answer_queries, api_key, answer_meta)
 
         return {
             "records": records,
-            "has_answer_key": bool(answer_queries),
+            "has_answer_key": bool(answer_queries or answer_meta),
             "has_gemini_key": bool(api_key),
         }
     finally:
@@ -1074,18 +1398,32 @@ async def grade_upload(
 @router.get("/answer_files")
 def get_answer_files(db: Session = Depends(get_db)):
     files = db.query(BtvnAnswerFile).order_by(BtvnAnswerFile.course, BtvnAnswerFile.session_number).all()
-    return [
-        {
-            "id": f.id,
-            "course": f.course,
-            "session_number": f.session_number,
-            "file_path": f.file_path,
-            "file_name": os.path.basename(f.file_path),
-            "table_count": len(f.queries_json) if isinstance(f.queries_json, dict) else 0,
-            "exists": bool((isinstance(f.queries_json, dict) and len(f.queries_json) > 0) or os.path.exists(f.file_path)),
-        }
-        for f in files
-    ]
+    out = []
+    for f in files:
+        meta = f.model_meta_json if isinstance(f.model_meta_json, dict) else {}
+        excel_tables = len(meta.get("tables_data") or {})
+        schema = meta.get("model_schema") or {}
+        schema_tables = len(schema.get("tables") or {})
+        rel_count = len(schema.get("relationships") or {})
+        out.append(
+            {
+                "id": f.id,
+                "course": f.course,
+                "session_number": f.session_number,
+                "file_path": f.file_path,
+                "file_name": os.path.basename(f.file_path),
+                "table_count": len(f.queries_json) if isinstance(f.queries_json, dict) else 0,
+                "excel_table_count": excel_tables,
+                "schema_table_count": schema_tables,
+                "relationship_count": rel_count,
+                "exists": bool(
+                    (isinstance(f.queries_json, dict) and len(f.queries_json) > 0)
+                    or bool(meta)
+                    or os.path.exists(f.file_path)
+                ),
+            }
+        )
+    return out
 
 
 @router.post("/answer_files")
@@ -1128,7 +1466,7 @@ async def upload_answer_file(
             with open(full_fp, "wb") as f:
                 f.write(content)
 
-    extracted_queries = await asyncio.to_thread(_extract_queries_from_path, final_path)
+    extracted_queries, extracted_meta = await asyncio.to_thread(_extract_answer_bundle, final_path)
 
     existing = (
         db.query(BtvnAnswerFile)
@@ -1138,6 +1476,7 @@ async def upload_answer_file(
     if existing:
         existing.file_path = final_path
         existing.queries_json = extracted_queries
+        existing.model_meta_json = extracted_meta
         db.commit()
         db.refresh(existing)
         return {
@@ -1146,6 +1485,8 @@ async def upload_answer_file(
             "session_number": existing.session_number,
             "file_name": os.path.basename(final_path),
             "table_count": len(extracted_queries),
+            "excel_table_count": len((extracted_meta or {}).get("tables_data") or {}),
+            "schema_table_count": len(((extracted_meta or {}).get("model_schema") or {}).get("tables") or {}),
         }
 
     new_ans = BtvnAnswerFile(
@@ -1153,6 +1494,7 @@ async def upload_answer_file(
         session_number=session_number,
         file_path=final_path,
         queries_json=extracted_queries,
+        model_meta_json=extracted_meta,
     )
     db.add(new_ans)
     db.commit()
@@ -1163,6 +1505,8 @@ async def upload_answer_file(
         "session_number": new_ans.session_number,
         "file_name": os.path.basename(final_path),
         "table_count": len(extracted_queries),
+        "excel_table_count": len((extracted_meta or {}).get("tables_data") or {}),
+        "schema_table_count": len(((extracted_meta or {}).get("model_schema") or {}).get("tables") or {}),
     }
 
 

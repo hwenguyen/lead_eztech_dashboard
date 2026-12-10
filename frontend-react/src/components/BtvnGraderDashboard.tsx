@@ -24,6 +24,33 @@ import {
 import { showAppToast } from '../utils/toast';
 import { getStoredAuth } from '../services/api';
 
+interface DataCheckResult {
+  is_exact_match: boolean;
+  match_ratio: number;
+  student_rows: number;
+  answer_rows: number;
+  student_cols: number;
+  answer_cols: number;
+  matched_rows: number;
+  missing_cols: string[];
+  extra_cols: string[];
+  diff_columns: string[];
+  issues: string[];
+  summary: string;
+}
+
+interface SchemaCheckResult {
+  is_match: boolean;
+  missing_cols?: string[];
+  extra_cols?: string[];
+  dtype_mismatches?: string[];
+  calc_col_diffs?: string[];
+  missing_measures?: string[];
+  diff_measures?: { name: string; student_dax: string; answer_dax: string }[];
+  issues: string[];
+  summary: string;
+}
+
 interface GradeRecord {
   id: string;
   student_file: string;
@@ -34,6 +61,8 @@ interface GradeRecord {
   expected_code: string;
   creator: string;
   file_type: string;
+  data_check?: DataCheckResult | null;
+  schema_check?: SchemaCheckResult | null;
 }
 
 interface GroupedStudentResult {
@@ -52,6 +81,9 @@ interface AnswerFileItem {
   file_path: string;
   file_name: string;
   table_count?: number;
+  excel_table_count?: number;
+  schema_table_count?: number;
+  relationship_count?: number;
   exists: boolean;
 }
 
@@ -76,6 +108,7 @@ function isValidBtvnPath(relPath: string): boolean {
   const low = base.toLowerCase();
   return (
     low.endsWith('.pbix') ||
+    low.endsWith('.pbit') ||
     low.endsWith('.xlsx') ||
     low.endsWith('.tmdl') ||
     low.endsWith('.bim') ||
@@ -650,7 +683,7 @@ export const BtvnGraderDashboard: React.FC = () => {
             <div className="border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-4 text-center space-y-2">
               <FileSpreadsheet className="w-8 h-8 text-indigo-500 mx-auto" />
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                Chọn file đáp án (.pbix, .xlsx, .zip) hoặc thư mục .Dataset / .SemanticModel
+                Chọn file đáp án (.pbix, .pbit, .xlsx, .zip) hoặc thư mục .Dataset / .SemanticModel
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <label className="cursor-pointer py-1.5 px-3 rounded-lg text-xs font-medium bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300">
@@ -658,7 +691,7 @@ export const BtvnGraderDashboard: React.FC = () => {
                   <input
                     type="file"
                     multiple
-                    accept=".pbix,.xlsx,.tmdl,.bim,.zip"
+                    accept=".pbix,.pbit,.xlsx,.tmdl,.bim,.zip"
                     className="hidden"
                     onChange={(e) => {
                       const valid = Array.from(e.target.files || [])
@@ -717,12 +750,12 @@ export const BtvnGraderDashboard: React.FC = () => {
             <label className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:border-indigo-400 transition text-center">
               <Upload className="w-6 h-6 text-indigo-500 mb-1.5" />
               <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                Thêm File (.pbix, .xlsx, .zip)
+                Thêm File (.pbix, .pbit, .xlsx, .zip)
               </span>
               <input
                 type="file"
                 multiple
-                accept=".pbix,.xlsx,.zip"
+                accept=".pbix,.pbit,.xlsx,.zip"
                 className="hidden"
                 onChange={(e) => {
                   handleStudentInputFiles(e.target.files);
@@ -968,8 +1001,30 @@ export const BtvnGraderDashboard: React.FC = () => {
                             {r.file_type} • Tác giả: {r.creator || 'Unknown'}
                           </div>
                         </td>
-                        <td className="p-3.5 align-top font-mono text-xs text-indigo-600 dark:text-indigo-400">
-                          {r.table_name}
+                        <td className="p-3.5 align-top font-mono text-xs text-indigo-600 dark:text-indigo-400 space-y-1">
+                          <div>{r.table_name}</div>
+                          {r.data_check && (
+                            <div
+                              className={`inline-block font-sans text-[11px] px-2 py-0.5 rounded-md ${
+                                r.data_check.is_exact_match
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
+                              }`}
+                            >
+                              Dữ liệu: {r.data_check.is_exact_match ? `Khớp 100% (${r.data_check.answer_rows}×${r.data_check.answer_cols})` : `${Math.round((r.data_check.match_ratio || 0) * 100)}%`}
+                            </div>
+                          )}
+                          {r.schema_check && (
+                            <div
+                              className={`inline-block font-sans text-[11px] px-2 py-0.5 rounded-md ${
+                                r.schema_check.is_match
+                                  ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300'
+                                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                              }`}
+                            >
+                              Schema/DAX: {r.schema_check.is_match ? 'Khớp' : `${r.schema_check.issues.length} lỗi`}
+                            </div>
+                          )}
                         </td>
                         <td className="p-3.5 align-top whitespace-nowrap">{renderStatusBadge(r.status)}</td>
                         <td className="p-3.5 align-top text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line max-w-md">
@@ -1028,20 +1083,69 @@ export const BtvnGraderDashboard: React.FC = () => {
                     </span>
                     {renderStatusBadge(t.status)}
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <div className="text-xs font-semibold text-slate-500 mb-1.5">CODE HỌC VIÊN</div>
-                      <pre className="p-3 rounded-xl bg-slate-950 text-slate-100 text-xs overflow-x-auto whitespace-pre-wrap">
-                        {t.student_code || '(Trống)'}
-                      </pre>
+                  {t.data_check && (
+                    <div
+                      className={`p-3 rounded-xl text-xs border ${
+                        t.data_check.is_exact_match
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800 dark:bg-emerald-950/30 dark:border-emerald-900 dark:text-emerald-300'
+                          : 'bg-rose-50/70 border-rose-200 text-rose-800 dark:bg-rose-950/30 dark:border-rose-900 dark:text-rose-300'
+                      }`}
+                    >
+                      <div className="font-semibold">Đối chiếu dữ liệu bảng Excel: {t.data_check.summary}</div>
+                      {!t.data_check.is_exact_match && (
+                        <div className="mt-1 space-y-0.5 opacity-90">
+                          <div>
+                            Bài làm: {t.data_check.student_rows} dòng × {t.data_check.student_cols} cột | Đáp án:{' '}
+                            {t.data_check.answer_rows} dòng × {t.data_check.answer_cols} cột (Khớp {t.data_check.matched_rows} dòng)
+                          </div>
+                          {t.data_check.diff_columns?.length > 0 && (
+                            <div>Cột có giá trị lệch: {t.data_check.diff_columns.join(', ')}</div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <div className="text-xs font-semibold text-emerald-600 mb-1.5">CODE ĐÁP ÁN CHUẨN</div>
-                      <pre className="p-3 rounded-xl bg-slate-950 text-emerald-300 text-xs overflow-x-auto whitespace-pre-wrap">
-                        {t.expected_code || '(Không có đáp án đối chiếu)'}
-                      </pre>
+                  )}
+                  {t.schema_check && (
+                    <div
+                      className={`p-3 rounded-xl text-xs border ${
+                        t.schema_check.is_match
+                          ? 'bg-sky-50/70 border-sky-200 text-sky-800 dark:bg-sky-950/30 dark:border-sky-900 dark:text-sky-300'
+                          : 'bg-amber-50/70 border-amber-200 text-amber-800 dark:bg-amber-950/30 dark:border-amber-900 dark:text-amber-300'
+                      }`}
+                    >
+                      <div className="font-semibold">Đối chiếu Schema / DAX / Relationship: {t.schema_check.summary}</div>
+                      {t.schema_check.diff_measures && t.schema_check.diff_measures.length > 0 && (
+                        <div className="mt-2 space-y-2">
+                          {t.schema_check.diff_measures.map((dm, j) => (
+                            <div key={j} className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              <pre className="p-2 rounded-lg bg-slate-950 text-slate-100 text-[11px] overflow-x-auto whitespace-pre-wrap">
+                                {`[HV] ${dm.name} =\n${dm.student_dax}`}
+                              </pre>
+                              <pre className="p-2 rounded-lg bg-slate-950 text-emerald-300 text-[11px] overflow-x-auto whitespace-pre-wrap">
+                                {`[Đáp án] ${dm.name} =\n${dm.answer_dax}`}
+                              </pre>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  </div>
+                  )}
+                  {(t.student_code || t.expected_code) && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-500 mb-1.5">CODE HỌC VIÊN</div>
+                        <pre className="p-3 rounded-xl bg-slate-950 text-slate-100 text-xs overflow-x-auto whitespace-pre-wrap">
+                          {t.student_code || '(Trống)'}
+                        </pre>
+                      </div>
+                      <div>
+                        <div className="text-xs font-semibold text-emerald-600 mb-1.5">CODE ĐÁP ÁN CHUẨN</div>
+                        <pre className="p-3 rounded-xl bg-slate-950 text-emerald-300 text-xs overflow-x-auto whitespace-pre-wrap">
+                          {t.expected_code || '(Không có đáp án đối chiếu)'}
+                        </pre>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1120,7 +1224,7 @@ export const BtvnGraderDashboard: React.FC = () => {
                 <input
                   type="file"
                   multiple
-                  accept=".pbix,.xlsx,.tmdl,.bim"
+                  accept=".pbix,.pbit,.xlsx,.tmdl,.bim,.zip"
                   onChange={(e) => setNewAnswerFiles(Array.from(e.target.files || []))}
                   className="text-xs self-center"
                 />
@@ -1144,7 +1248,11 @@ export const BtvnGraderDashboard: React.FC = () => {
                           [{a.course}] Buổi {a.session_number}
                         </span>
                         <span className="text-xs text-slate-500 ml-2">
-                          {a.file_name} {a.table_count ? `• ${a.table_count} bảng M Code trong DB` : ''}
+                          {a.file_name}
+                          {a.table_count ? ` • ${a.table_count} M Code` : ''}
+                          {a.excel_table_count ? ` • ${a.excel_table_count} bảng dữ liệu Excel` : ''}
+                          {a.schema_table_count ? ` • ${a.schema_table_count} bảng Schema/DAX` : ''}
+                          {a.relationship_count ? ` • ${a.relationship_count} Rel` : ''}
                         </span>
                       </div>
                       <button

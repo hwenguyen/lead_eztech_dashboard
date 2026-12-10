@@ -230,6 +230,8 @@ Hãy trả về duy nhất một JSON Object chứa mảng "results" với cấu
             else:
                 tables_text += "=== CODE ĐÁP ÁN CHUẨN ===\n(Không có đáp án, hãy tự đánh giá logic)\n"
             tables_text += f"=== CODE CỦA HỌC VIÊN ===\n{t['student_code']}\n"
+            if t.get("data_diff_hint"):
+                tables_text += f"=== KẾT QUẢ SO SÁNH BẢNG DỮ LIỆU THỰC TẾ ===\n{t['data_diff_hint']}\n"
 
         res_json = _call_gemini_json(batch_prompt, tables_text, api_key=key)
         if res_json and isinstance(res_json.get("results"), list):

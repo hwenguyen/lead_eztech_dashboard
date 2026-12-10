@@ -147,9 +147,11 @@ def _add_missing_columns():
 
     if "btvn_answer_files" in table_names:
         existing_btvn_ans = {col["name"] for col in inspector.get_columns("btvn_answer_files")}
+        col_type = "JSONB" if engine.dialect.name == "postgresql" else "JSON"
         if "queries_json" not in existing_btvn_ans:
-            col_type = "JSONB" if engine.dialect.name == "postgresql" else "JSON"
             ddl_statements.append(f"ALTER TABLE btvn_answer_files ADD COLUMN {if_not_exists}queries_json {col_type}")
+        if "model_meta_json" not in existing_btvn_ans:
+            ddl_statements.append(f"ALTER TABLE btvn_answer_files ADD COLUMN {if_not_exists}model_meta_json {col_type}")
 
     if "bulletin_posts" in table_names:
         existing_bp = {col["name"] for col in inspector.get_columns("bulletin_posts")}
