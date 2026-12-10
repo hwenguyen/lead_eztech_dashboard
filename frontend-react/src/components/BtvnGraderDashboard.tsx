@@ -22,6 +22,7 @@ import {
   List,
 } from 'lucide-react';
 import { showAppToast } from '../utils/toast';
+import { getStoredAuth } from '../services/api';
 
 interface GradeRecord {
   id: string;
@@ -54,7 +55,149 @@ interface AnswerFileItem {
   exists: boolean;
 }
 
-const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
+interface SelectedEntry {
+  file: File;
+  relPath: string;
+}
+
+const MAX_GROUPS_PER_BATCH = 5;
+const MAX_BYTES_PER_BATCH = 20 * 1024 * 1024; // 20MB/lô tránh vượt giới hạn proxy/timeout
+
+const RAW_API_URL = ((import.meta as any).env?.VITE_API_URL || 'http://localhost:8000/api').replace(/\/$/, '');
+const API_BASE = RAW_API_URL.endsWith('/api') ? RAW_API_URL : `${RAW_API_URL}/api`;
+
+function isValidBtvnPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, '/');
+  const parts = norm.split('/').filter(Boolean);
+  if (parts.length === 0) return false;
+  if (parts.some((p) => p.toLowerCase() === '__macosx' || p === '.git')) return false;
+  const base = parts[parts.length - 1];
+  if (base.startsWith('~$') || base.startsWith('.')) return false;
+  const low = base.toLowerCase();
+  return (
+    low.endsWith('.pbix') ||
+    low.endsWith('.xlsx') ||
+    low.endsWith('.tmdl') ||
+    low.endsWith('.bim') ||
+    low.endsWith('.zip') ||
+    low === 'creator.txt'
+  );
+}
+
+function getSubmissionGroupKey(relPath: string): string {
+  const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const parts = norm.split('/').filter(Boolean);
+  const pbipIdx = parts.findIndex((p) => {
+    const low = p.toLowerCase();
+    return low.endsWith('.dataset') || low.endsWith('.semanticmodel');
+  });
+  if (pbipIdx >= 0) {
+    return `pbip:${parts.slice(0, pbipIdx + 1).join('/')}`;
+  }
+  const base = (parts[parts.length - 1] || '').toLowerCase();
+  if (base.endsWith('.tmdl') || base.endsWith('.bim') || base === 'creator.txt') {
+    let dirParts = parts.slice(0, -1);
+    if (
+      dirParts.length >= 2 &&
+      dirParts[dirParts.length - 1].toLowerCase() === 'tables' &&
+      dirParts[dirParts.length - 2].toLowerCase() === 'definition'
+    ) {
+      dirParts = dirParts.slice(0, -2);
+    } else if (dirParts.length >= 1 && dirParts[dirParts.length - 1].toLowerCase() === 'definition') {
+      dirParts = dirParts.slice(0, -1);
+    }
+    return `pbip:${dirParts.join('/') || 'root'}`;
+  }
+  return `file:${norm}`;
+}
+
+function groupEntriesIntoSubmissions(entries: SelectedEntry[]): SelectedEntry[][] {
+  const map = new Map<string, SelectedEntry[]>();
+  for (const entry of entries) {
+    const key = getSubmissionGroupKey(entry.relPath);
+    const list = map.get(key);
+    if (list) list.push(entry);
+    else map.set(key, [entry]);
+  }
+  return Array.from(map.values());
+}
+
+function chunkSubmissions(groups: SelectedEntry[][]): { files: SelectedEntry[]; groupCount: number }[] {
+  const batches: { files: SelectedEntry[]; groupCount: number }[] = [];
+  let curFiles: SelectedEntry[] = [];
+  let curBytes = 0;
+  let curGroups = 0;
+
+  for (const group of groups) {
+    const groupBytes = group.reduce((sum, e) => sum + e.file.size, 0);
+    if (curGroups > 0 && (curGroups >= MAX_GROUPS_PER_BATCH || curBytes + groupBytes > MAX_BYTES_PER_BATCH)) {
+      batches.push({ files: curFiles, groupCount: curGroups });
+      curFiles = [];
+      curBytes = 0;
+      curGroups = 0;
+    }
+    curFiles.push(...group);
+    curBytes += groupBytes;
+    curGroups += 1;
+  }
+  if (curFiles.length > 0) {
+    batches.push({ files: curFiles, groupCount: curGroups });
+  }
+  return batches;
+}
+
+async function readAllDirectoryEntries(reader: any): Promise<any[]> {
+  const all: any[] = [];
+  while (true) {
+    const chunk: any[] = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!chunk || chunk.length === 0) break;
+    all.push(...chunk);
+  }
+  return all;
+}
+
+async function traverseFileSystemEntry(entry: any, prefix = ''): Promise<SelectedEntry[]> {
+  if (!entry) return [];
+  if (entry.isFile) {
+    const file: File = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    const relPath = prefix ? `${prefix}/${file.name}` : file.name;
+    return isValidBtvnPath(relPath) ? [{ file, relPath }] : [];
+  }
+  if (entry.isDirectory) {
+    const dirName = entry.name || '';
+    if (dirName.toLowerCase() === '__macosx' || dirName.startsWith('.')) return [];
+    const nextPrefix = prefix ? `${prefix}/${dirName}` : dirName;
+    const reader = entry.createReader();
+    const children = await readAllDirectoryEntries(reader);
+    const out: SelectedEntry[] = [];
+    for (const child of children) {
+      const sub = await traverseFileSystemEntry(child, nextPrefix);
+      out.push(...sub);
+    }
+    return out;
+  }
+  return [];
+}
+
+async function extractEntriesFromDataTransfer(dt: DataTransfer): Promise<SelectedEntry[]> {
+  const items = Array.from(dt.items || []);
+  const entries = items
+    .map((item) => (item as any).webkitGetAsEntry?.())
+    .filter(Boolean);
+
+  if (entries.length > 0) {
+    const out: SelectedEntry[] = [];
+    for (const entry of entries) {
+      const sub = await traverseFileSystemEntry(entry);
+      out.push(...sub);
+    }
+    return out;
+  }
+
+  return Array.from(dt.files || [])
+    .map((file) => ({ file, relPath: (file as any).webkitRelativePath || file.name }))
+    .filter((e) => isValidBtvnPath(e.relPath));
+}
 
 function cleanCoreFeedback(text: string): string {
   if (!text) return '';
@@ -115,13 +258,20 @@ export const BtvnGraderDashboard: React.FC = () => {
   const [answerFilesList, setAnswerFilesList] = useState<AnswerFileItem[]>([]);
   const [answerMode, setAnswerMode] = useState<'saved' | 'upload'>('saved');
   const [selectedAnswerId, setSelectedAnswerId] = useState<string>('');
-  const [uploadedAnswerFiles, setUploadedAnswerFiles] = useState<File[]>([]);
+  const [uploadedAnswerFiles, setUploadedAnswerFiles] = useState<SelectedEntry[]>([]);
 
-  // Student files
-  const [studentFiles, setStudentFiles] = useState<File[]>([]);
+  // Student files (hỗ trợ cộng dồn nhiều folder / kéo-thả nhiều folder cùng lúc)
+  const [studentEntries, setStudentEntries] = useState<SelectedEntry[]>([]);
+  const [isDraggingStudent, setIsDraggingStudent] = useState(false);
 
   // Grading state & results
   const [isGrading, setIsGrading] = useState(false);
+  const [gradingProgress, setGradingProgress] = useState<{
+    doneSubmissions: number;
+    totalSubmissions: number;
+    doneBatches: number;
+    totalBatches: number;
+  } | null>(null);
   const [gradeError, setGradeError] = useState<string | null>(null);
   const [records, setRecords] = useState<GradeRecord[]>([]);
   const [customFeedbacks, setCustomFeedbacks] = useState<Record<string, string>>({});
@@ -142,13 +292,13 @@ export const BtvnGraderDashboard: React.FC = () => {
   const [isUploadingAnswer, setIsUploadingAnswer] = useState(false);
 
   const authHeaders = (): Record<string, string> => {
-    const token = localStorage.getItem('auth_token');
+    const { token } = getStoredAuth();
     return token ? { Authorization: `Bearer ${token}` } : {};
   };
 
   const fetchSettings = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/btvn/settings`, { headers: authHeaders() });
+      const res = await fetch(`${API_BASE}/btvn/settings`, { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         setHasGeminiKey(Boolean(data.has_gemini_key));
@@ -161,7 +311,7 @@ export const BtvnGraderDashboard: React.FC = () => {
 
   const fetchAnswerFiles = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/btvn/answer_files`, { headers: authHeaders() });
+      const res = await fetch(`${API_BASE}/btvn/answer_files`, { headers: authHeaders() });
       if (res.ok) {
         const data: AnswerFileItem[] = await res.json();
         setAnswerFilesList(data);
@@ -179,51 +329,113 @@ export const BtvnGraderDashboard: React.FC = () => {
     fetchAnswerFiles();
   }, []);
 
+  const appendStudentEntries = (incoming: SelectedEntry[]) => {
+    if (incoming.length === 0) {
+      showAppToast('Không tìm thấy file hợp lệ (.pbix, .xlsx, .tmdl, .bim, .zip)', 'error');
+      return;
+    }
+    setStudentEntries((prev) => {
+      const merged = new Map<string, SelectedEntry>();
+      prev.forEach((e) => merged.set(e.relPath, e));
+      incoming.forEach((e) => merged.set(e.relPath, e));
+      return Array.from(merged.values());
+    });
+  };
+
+  const handleStudentInputFiles = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const valid = Array.from(fileList)
+      .map((file) => ({ file, relPath: (file as any).webkitRelativePath || file.name }))
+      .filter((e) => isValidBtvnPath(e.relPath));
+    appendStudentEntries(valid);
+  };
+
+  const handleDropStudent = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingStudent(false);
+    try {
+      const dropped = await extractEntriesFromDataTransfer(e.dataTransfer);
+      appendStudentEntries(dropped);
+    } catch {
+      showAppToast('Không thể đọc thư mục kéo thả', 'error');
+    }
+  };
+
+  const submissionGroups = useMemo(() => groupEntriesIntoSubmissions(studentEntries), [studentEntries]);
+
   const handleStartGrade = async () => {
-    if (studentFiles.length === 0) {
-      setGradeError('Vui lòng chọn ít nhất 1 file hoặc thư mục bài làm của học viên.');
+    if (studentEntries.length === 0) {
+      setGradeError('Vui lòng chọn hoặc kéo thả ít nhất 1 file/thư mục bài làm của học viên.');
       return;
     }
     setGradeError(null);
     setIsGrading(true);
+    setRecords([]);
+    setCustomFeedbacks({});
+
+    const batches = chunkSubmissions(submissionGroups);
+    const totalSubmissions = submissionGroups.length;
+    setGradingProgress({
+      doneSubmissions: 0,
+      totalSubmissions,
+      doneBatches: 0,
+      totalBatches: batches.length,
+    });
+
+    const errors: string[] = [];
+    let completedSubmissions = 0;
 
     try {
-      const formData = new FormData();
-      studentFiles.forEach((f) => {
-        const relName = (f as any).webkitRelativePath || f.name;
-        formData.append('student_files', f, relName);
-      });
+      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+        const batch = batches[bIdx];
+        const formData = new FormData();
+        batch.files.forEach((entry) => {
+          formData.append('student_files', entry.file, entry.relPath);
+        });
 
-      if (answerMode === 'saved' && selectedAnswerId) {
-        formData.append('answer_file_id', selectedAnswerId);
-      } else if (answerMode === 'upload' && uploadedAnswerFiles.length > 0) {
-        uploadedAnswerFiles.forEach((f) => {
-          const relName = (f as any).webkitRelativePath || f.name;
-          formData.append('answer_files', f, relName);
+        if (answerMode === 'saved' && selectedAnswerId) {
+          formData.append('answer_file_id', selectedAnswerId);
+        } else if (answerMode === 'upload' && uploadedAnswerFiles.length > 0) {
+          uploadedAnswerFiles.forEach((entry) => {
+            formData.append('answer_files', entry.file, entry.relPath);
+          });
+        }
+
+        const res = await fetch(`${API_BASE}/btvn/upload_grade`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: formData,
+        });
+
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: `Lỗi ở lô ${bIdx + 1}` }));
+          errors.push(`Lô ${bIdx + 1}/${batches.length}: ${err.detail || 'Lỗi chấm bài'}`);
+        } else {
+          const data = await res.json();
+          const batchRecords: GradeRecord[] = data.records || [];
+          setRecords((prev) => [...prev, ...batchRecords]);
+          if (typeof data.has_gemini_key === 'boolean') {
+            setHasGeminiKey(data.has_gemini_key);
+          }
+        }
+
+        completedSubmissions += batch.groupCount;
+        setGradingProgress({
+          doneSubmissions: completedSubmissions,
+          totalSubmissions,
+          doneBatches: bIdx + 1,
+          totalBatches: batches.length,
         });
       }
 
-      const res = await fetch(`${API_BASE}/api/btvn/upload_grade`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: 'Lỗi chấm bài' }));
-        throw new Error(err.detail || 'Lỗi chấm bài');
-      }
-
-      const data = await res.json();
-      setRecords(data.records || []);
-      setCustomFeedbacks({});
-      if (typeof data.has_gemini_key === 'boolean') {
-        setHasGeminiKey(data.has_gemini_key);
+      if (errors.length > 0) {
+        setGradeError(errors.join(' | '));
       }
     } catch (err: any) {
       setGradeError(err.message || 'Đã xảy ra lỗi khi chấm bài.');
     } finally {
       setIsGrading(false);
+      setGradingProgress(null);
     }
   };
 
@@ -240,12 +452,15 @@ export const BtvnGraderDashboard: React.FC = () => {
         formData.append('paths', (f as any).webkitRelativePath || f.name);
       });
 
-      const res = await fetch(`${API_BASE}/api/btvn/answer_files`, {
+      const res = await fetch(`${API_BASE}/btvn/answer_files`, {
         method: 'POST',
         headers: authHeaders(),
         body: formData,
       });
-      if (!res.ok) throw new Error('Upload thất bại');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: 'Upload thất bại' }));
+        throw new Error(err.detail || 'Upload thất bại');
+      }
       setNewAnswerFiles([]);
       await fetchAnswerFiles();
     } catch (err: any) {
@@ -257,10 +472,15 @@ export const BtvnGraderDashboard: React.FC = () => {
 
   const handleDeleteAnswer = async (id: number) => {
     if (!confirm('Xóa file đáp án này?')) return;
-    await fetch(`${API_BASE}/api/btvn/answer_files/${id}`, {
+    const res = await fetch(`${API_BASE}/btvn/answer_files/${id}`, {
       method: 'DELETE',
       headers: authHeaders(),
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Xóa đáp án thất bại' }));
+      showAppToast(err.detail || 'Xóa đáp án thất bại', 'error');
+      return;
+    }
     await fetchAnswerFiles();
   };
 
@@ -430,15 +650,42 @@ export const BtvnGraderDashboard: React.FC = () => {
             <div className="border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-4 text-center space-y-2">
               <FileSpreadsheet className="w-8 h-8 text-indigo-500 mx-auto" />
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                Chọn file đáp án (.pbix, .xlsx) hoặc thư mục .Dataset
+                Chọn file đáp án (.pbix, .xlsx, .zip) hoặc thư mục .Dataset / .SemanticModel
               </p>
-              <input
-                type="file"
-                multiple
-                accept=".pbix,.xlsx,.tmdl,.bim"
-                onChange={(e) => setUploadedAnswerFiles(Array.from(e.target.files || []))}
-                className="block w-full text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-medium file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 dark:file:bg-indigo-950 dark:file:text-indigo-300"
-              />
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <label className="cursor-pointer py-1.5 px-3 rounded-lg text-xs font-medium bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300">
+                  Chọn File đáp án
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pbix,.xlsx,.tmdl,.bim,.zip"
+                    className="hidden"
+                    onChange={(e) => {
+                      const valid = Array.from(e.target.files || [])
+                        .map((file) => ({ file, relPath: (file as any).webkitRelativePath || file.name }))
+                        .filter((item) => isValidBtvnPath(item.relPath));
+                      setUploadedAnswerFiles(valid);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                <label className="cursor-pointer py-1.5 px-3 rounded-lg text-xs font-medium bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-300">
+                  Chọn Thư mục đáp án
+                  <input
+                    type="file"
+                    multiple
+                    {...({ webkitdirectory: '', directory: '' } as any)}
+                    className="hidden"
+                    onChange={(e) => {
+                      const valid = Array.from(e.target.files || [])
+                        .map((file) => ({ file, relPath: (file as any).webkitRelativePath || file.name }))
+                        .filter((item) => isValidBtvnPath(item.relPath));
+                      setUploadedAnswerFiles(valid);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
               {uploadedAnswerFiles.length > 0 && (
                 <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
                   Đã chọn {uploadedAnswerFiles.length} file đáp án
@@ -449,57 +696,105 @@ export const BtvnGraderDashboard: React.FC = () => {
         </div>
 
         {/* 2. Tải bài làm học viên */}
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-          <h3 className="font-semibold text-slate-900 dark:text-white">2. Tải Bài Làm Học Viên</h3>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingStudent(true);
+          }}
+          onDragLeave={() => setIsDraggingStudent(false)}
+          onDrop={handleDropStudent}
+          className={`bg-white dark:bg-slate-900 p-5 rounded-2xl border shadow-sm space-y-4 transition ${
+            isDraggingStudent
+              ? 'border-indigo-500 ring-2 ring-indigo-500/30 bg-indigo-50/40 dark:bg-indigo-950/20'
+              : 'border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold text-slate-900 dark:text-white">2. Tải Bài Làm Học Viên</h3>
+            <span className="text-[11px] text-slate-400">Hỗ trợ kéo thả 1 loạt folder / .zip</span>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:border-indigo-400 transition">
+            <label className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:border-indigo-400 transition text-center">
               <Upload className="w-6 h-6 text-indigo-500 mb-1.5" />
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-200">Chọn nhiều File (.pbix, .xlsx)</span>
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                Thêm File (.pbix, .xlsx, .zip)
+              </span>
               <input
                 type="file"
                 multiple
-                accept=".pbix,.xlsx"
+                accept=".pbix,.xlsx,.zip"
                 className="hidden"
-                onChange={(e) => setStudentFiles(Array.from(e.target.files || []))}
+                onChange={(e) => {
+                  handleStudentInputFiles(e.target.files);
+                  e.target.value = '';
+                }}
               />
             </label>
 
-            <label className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:border-indigo-400 transition">
+            <label className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:border-indigo-400 transition text-center">
               <FolderOpen className="w-6 h-6 text-amber-500 mb-1.5" />
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-200">Chọn cả Thư mục bài làm</span>
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                Thêm Thư mục (cộng dồn nhiều lần)
+              </span>
               <input
                 type="file"
                 multiple
                 {...({ webkitdirectory: '', directory: '' } as any)}
                 className="hidden"
-                onChange={(e) =>
-                  setStudentFiles(
-                    Array.from(e.target.files || []).filter(
-                      (f) =>
-                        f.name.toLowerCase().endsWith('.pbix') ||
-                        f.name.toLowerCase().endsWith('.xlsx') ||
-                        f.name.toLowerCase().endsWith('.tmdl') ||
-                        f.name.toLowerCase().endsWith('.bim')
-                    )
-                  )
-                }
+                onChange={(e) => {
+                  handleStudentInputFiles(e.target.files);
+                  e.target.value = '';
+                }}
               />
             </label>
           </div>
 
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              {studentFiles.length > 0 ? `Đã chọn ${studentFiles.length} file hợp lệ` : 'Chưa có file nào được chọn'}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {studentEntries.length > 0
+                  ? `Đã chọn ${submissionGroups.length} bài (${studentEntries.length} file hợp lệ)`
+                  : 'Kéo thả nhiều folder vào đây hoặc chọn từ máy'}
+              </span>
+              {studentEntries.length > 0 && !isGrading && (
+                <button
+                  type="button"
+                  onClick={() => setStudentEntries([])}
+                  className="text-xs text-rose-500 hover:underline font-medium"
+                >
+                  Xóa hết
+                </button>
+              )}
+            </div>
             <button
               onClick={handleStartGrade}
-              disabled={isGrading || studentFiles.length === 0}
+              disabled={isGrading || studentEntries.length === 0}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white shadow-sm transition"
             >
               {isGrading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              {isGrading ? 'Đang chấm bằng Gemini...' : 'Bắt đầu chấm bài'}
+              {isGrading && gradingProgress
+                ? `Đang chấm lô ${Math.min(gradingProgress.doneBatches + 1, gradingProgress.totalBatches)}/${gradingProgress.totalBatches} (${gradingProgress.doneSubmissions}/${gradingProgress.totalSubmissions} bài)...`
+                : 'Bắt đầu chấm bài'}
             </button>
           </div>
+
+          {gradingProgress && gradingProgress.totalBatches > 1 && (
+            <div className="space-y-1">
+              <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-indigo-600 transition-all duration-300"
+                  style={{
+                    width: `${Math.round(
+                      (gradingProgress.doneSubmissions / Math.max(1, gradingProgress.totalSubmissions)) * 100
+                    )}%`,
+                  }}
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Đã hoàn tất {gradingProgress.doneSubmissions}/{gradingProgress.totalSubmissions} bài — kết quả hiển thị ngay bên dưới theo từng lô.
+              </p>
+            </div>
+          )}
 
           {gradeError && (
             <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">

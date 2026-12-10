@@ -1,75 +1,241 @@
-import os
-import re
+import asyncio
+import base64
+import difflib
 import io
 import json
-import difflib
-import zipfile
+import logging
+import os
+import re
 import shutil
+import struct
+import subprocess
 import tempfile
+import threading
 import xml.etree.ElementTree as ET
-from typing import List, Optional, Dict, Any
-import requests
-import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
-from pydantic import BaseModel
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
-from database.db import get_db
-from database.models import BtvnAnswerFile
 from backend.ai_rag import get_gemini_api_key
 from backend.btvn_grader import (
+    grade_batch_with_ai,
     grade_with_ai,
     grade_with_ai_no_answer,
-    grade_batch_with_ai,
     match_tables_with_ai,
 )
+from database.db import get_db
+from database.models import BtvnAnswerFile
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/btvn", tags=["BTVN Grader"])
 
 ANSWER_STORAGE_DIR = os.path.join(os.getcwd(), "uploads", "btvn_answers")
 os.makedirs(ANSWER_STORAGE_DIR, exist_ok=True)
 
+PBIP_DIR_SUFFIXES = (".dataset", ".semanticmodel")
+IGNORED_DIRS = {"__macosx", ".git", "node_modules"}
+MAX_ZIP_EXTRACT_BYTES = 200 * 1024 * 1024  # 200 MB chống zip-bomb
+MAX_ZIP_FILES = 2000
+MAX_GRADE_WORKERS = 4
+
+
+def _is_ignored_name(name: str) -> bool:
+    low = name.lower()
+    return name.startswith("~$") or name.startswith(".") or low == "thumbs.db"
+
+
+def _safe_join(base_dir: str, rel_path: str) -> Optional[str]:
+    """Chuẩn hóa đường dẫn upload, chặn path traversal (..)."""
+    clean = rel_path.replace("\\", "/").lstrip("/")
+    parts = [p for p in clean.split("/") if p and p not in (".", "..")]
+    if not parts:
+        return None
+    full_path = os.path.abspath(os.path.join(base_dir, *parts))
+    base_abs = os.path.abspath(base_dir)
+    if full_path != base_abs and not full_path.startswith(base_abs + os.sep):
+        return None
+    return full_path
+
+
+def _extract_zip_safely(zip_path: str, dest_dir: str) -> None:
+    """Giải nén file .zip an toàn (chặn zip-slip & zip-bomb)."""
+    total_bytes = 0
+    file_count = 0
+    os.makedirs(dest_dir, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            parts = [p for p in info.filename.replace("\\", "/").split("/") if p]
+            if not parts or any(p.lower() in IGNORED_DIRS for p in parts) or _is_ignored_name(parts[-1]):
+                continue
+            target = _safe_join(dest_dir, "/".join(parts))
+            if not target:
+                continue
+            file_count += 1
+            if file_count > MAX_ZIP_FILES:
+                break
+            total_bytes += info.file_size
+            if total_bytes > MAX_ZIP_EXTRACT_BYTES:
+                break
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with zf.open(info, "r") as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def _expand_zips_in_dir(root_dir: str) -> None:
+    """Giải nén các file .zip học viên/giáo viên gửi lên thành folder cùng cấp."""
+    zip_paths: List[str] = []
+    for cur_root, dirs, files in os.walk(root_dir):
+        dirs[:] = [d for d in dirs if d.lower() not in IGNORED_DIRS and not d.startswith(".")]
+        for fname in files:
+            if not _is_ignored_name(fname) and fname.lower().endswith(".zip"):
+                zip_paths.append(os.path.join(cur_root, fname))
+
+    for zp in zip_paths:
+        target_dir = os.path.splitext(zp)[0]
+        try:
+            _extract_zip_safely(zp, target_dir)
+            os.remove(zp)
+        except Exception as e:
+            logger.warning(f"[BTVN] Không giải nén được {zp}: {e}")
+
+
 def extract_creator(zip_path: str, file_name: str = "") -> str:
     creator = "Unknown"
     last_mod = ""
     try:
-        with zipfile.ZipFile(zip_path, 'r') as z:
+        with zipfile.ZipFile(zip_path, "r") as z:
             if "docProps/core.xml" in z.namelist():
                 root = ET.fromstring(z.read("docProps/core.xml"))
-                
-                c_node = root.find('.//{http://purl.org/dc/elements/1.1/}creator')
+                c_node = root.find(".//{http://purl.org/dc/elements/1.1/}creator")
                 if c_node is not None and c_node.text:
                     creator = c_node.text.strip()
-                    
-                m_node = root.find('.//{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}lastModifiedBy')
+                m_node = root.find(".//{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}lastModifiedBy")
                 if m_node is not None and m_node.text:
                     last_mod = m_node.text.strip()
     except Exception:
         pass
-        
+
     if creator.lower() == "admin" or creator == "Unknown":
         if file_name:
-            import re, os
-            path_parts = file_name.replace('\\', '/').split('/')
-            extracted_name = ""
+            path_parts = file_name.replace("\\", "/").split("/")
             for part in path_parts:
-                match = re.search(r'BTVN[-_\s]+([a-zA-ZÀ-ỹ\s]+)', part, re.IGNORECASE)
+                match = re.search(r"BTVN[-_\s]+([a-zA-ZÀ-ỹ\s]+)", part, re.IGNORECASE)
                 if match:
                     extracted = match.group(1).strip()
                     if extracted.lower() not in ["bi", "power bi", "excel", "buổi", "buoi", "data"]:
-                        extracted_name = extracted
-                        break
-            if extracted_name:
-                return extracted_name
-                
+                        return extracted
+
         if last_mod and last_mod.lower() != "admin":
             return last_mod
-            
+
         if file_name:
-            import os
             return os.path.splitext(os.path.basename(file_name))[0]
-            
+
     return creator
+
+
+def _parse_section1_m(section_m_text: str) -> Dict[str, str]:
+    queries: Dict[str, str] = {}
+    pattern = r'shared\s+(?:#"([^"]+)"|([a-zA-Z0-9_\.]+))\s*='
+    matches = list(re.finditer(pattern, section_m_text))
+    for i, match in enumerate(matches):
+        table_name = match.group(1) or match.group(2)
+        start_idx = match.end()
+        end_idx = matches[i + 1].start() if i + 1 < len(matches) else len(section_m_text)
+        full_steps = section_m_text[start_idx:end_idx].strip()
+        if full_steps.endswith(";"):
+            full_steps = full_steps[:-1].strip()
+        queries[table_name] = full_steps
+    return queries
+
+
+def _parse_section1_m_from_mashup(mashup_bytes: bytes) -> Dict[str, str]:
+    if not mashup_bytes or len(mashup_bytes) < 8:
+        return {}
+    payload_len = struct.unpack("<I", mashup_bytes[4:8])[0]
+    inner_zip_bytes = mashup_bytes[8 : 8 + payload_len]
+    section_m_text = None
+    with zipfile.ZipFile(io.BytesIO(inner_zip_bytes)) as inner_zip:
+        for inner_file in inner_zip.namelist():
+            if inner_file.lower().endswith("section1.m"):
+                section_m_text = inner_zip.read(inner_file).decode("utf-8-sig")
+                break
+    if not section_m_text:
+        return {}
+    return _parse_section1_m(section_m_text)
+
+
+def _parse_tmdl_file(file_path: str, queries: Dict[str, str]) -> None:
+    file_tmdl = os.path.basename(file_path)
+    with open(file_path, "r", encoding="utf-8-sig") as f:
+        content = f.read()
+
+    if file_tmdl.lower() == "expressions.tmdl":
+        parts = re.split(r"^\s*expression\s+", content, flags=re.MULTILINE)
+        for part in parts[1:]:
+            match = re.match(r"([^=]+)=\s*(.*)", part, re.DOTALL)
+            if match:
+                name = match.group(1).strip().strip("'").strip('"')
+                body = match.group(2).strip()
+                if body.startswith("```"):
+                    pieces = body.split("```")
+                    code = pieces[1].strip() if len(pieces) > 1 else body[3:].strip()
+                else:
+                    code = re.split(
+                        r"^\s*(?:annotation|lineageTag|column|measure|queryGroup)\s*[:=]",
+                        body,
+                        flags=re.MULTILINE,
+                    )[0].strip()
+                queries[name] = code
+    else:
+        table_name = os.path.splitext(file_tmdl)[0]
+        match = re.search(r"^\s*(?:expression|source)\s*=\s*(.*)", content, re.MULTILINE | re.DOTALL)
+        if match:
+            body = match.group(1).strip()
+            if body.startswith("```"):
+                pieces = body.split("```")
+                code = pieces[1].strip() if len(pieces) > 1 else body[3:].strip()
+            else:
+                code = re.split(
+                    r"^\s*(?:annotation|lineageTag|column|measure|partition|hierarchy|queryGroup)\s*[:=]",
+                    body,
+                    flags=re.MULTILINE,
+                )[0].strip()
+            queries[table_name] = code
+
+
+def _parse_model_bim(bim_path: str, queries: Dict[str, str]) -> None:
+    with open(bim_path, "r", encoding="utf-8-sig") as f:
+        data = json.load(f)
+    model = data.get("model", data)
+
+    for exp in model.get("expressions", []) or []:
+        name = exp.get("name")
+        raw_expr = exp.get("expression")
+        if name and raw_expr:
+            code = "\n".join(raw_expr) if isinstance(raw_expr, list) else str(raw_expr)
+            queries[name] = code.strip()
+
+    for table in model.get("tables", []) or []:
+        t_name = table.get("name")
+        if not t_name:
+            continue
+        for part in table.get("partitions", []) or []:
+            src = part.get("source") or {}
+            if src.get("type", "m").lower() != "m":
+                continue
+            raw_expr = src.get("expression")
+            if raw_expr:
+                code = "\n".join(raw_expr) if isinstance(raw_expr, list) else str(raw_expr)
+                queries[t_name] = code.strip()
+                break
+
 
 # --- Core Extraction Logic ---
 def extract_excel_mcode(xlsx_path: str, file_name: str = "") -> tuple:
@@ -93,145 +259,82 @@ def extract_excel_mcode(xlsx_path: str, file_name: str = "") -> tuple:
                     mashup_bytes = base64.b64decode(mashup_node.text)
                     break
 
-        if not mashup_bytes or len(mashup_bytes) < 8:
-            return {}, creator
-
-        payload_len = struct.unpack("<I", mashup_bytes[4:8])[0]
-        inner_zip_bytes = mashup_bytes[8 : 8 + payload_len]
-        section_m_text = None
-
-        with zipfile.ZipFile(io.BytesIO(inner_zip_bytes)) as inner_zip:
-            for inner_file in inner_zip.namelist():
-                if inner_file.lower().endswith("section1.m"):
-                    section_m_text = inner_zip.read(inner_file).decode("utf-8-sig")
-                    break
-
-        if not section_m_text:
-            return {}, creator
-
-        queries = {}
-        pattern = r"shared\s+(?:#\"([^\"]+)\"|([a-zA-Z0-9_\.]+))\s*="
-        matches = list(re.finditer(pattern, section_m_text))
-        for i, match in enumerate(matches):
-            table_name = match.group(1) or match.group(2)
-            start_idx = match.end()
-            end_idx = matches[i + 1].start() if i + 1 < len(matches) else len(section_m_text)
-            full_steps = section_m_text[start_idx:end_idx].strip()
-            if full_steps.endswith(";"):
-                full_steps = full_steps[:-1].strip()
-            queries[table_name] = full_steps
-        return queries, creator
+        return _parse_section1_m_from_mashup(mashup_bytes or b""), creator
     except Exception as e:
-        print(f"Excel error: {e}")
+        logger.warning(f"[BTVN] Excel extract error ({file_name}): {e}")
         return {}, creator
+
 
 def extract_pbix_mcode(pbix_path: str, file_name: str) -> tuple:
     creator = extract_creator(pbix_path, file_name)
-    queries = {}
+
+    # Cách 1 (Pure Python - chạy nhanh trên cả Linux/Render & Windows): Đọc trực tiếp DataMashup trong .pbix
+    try:
+        with zipfile.ZipFile(pbix_path, "r") as zf:
+            mashup_entry = next((n for n in zf.namelist() if n.lower() == "datamashup"), None)
+            if mashup_entry:
+                queries = _parse_section1_m_from_mashup(zf.read(mashup_entry))
+                if queries:
+                    return queries, creator
+    except Exception as e:
+        logger.debug(f"[BTVN] Direct DataMashup parse failed for {file_name}: {e}")
+
+    # Cách 2 (Fallback trên Windows nếu cài pbi-tools cho .pbix chuẩn nén mới)
+    pbi_tools_bin = os.getenv("PBI_TOOLS_PATH", "pbi-tools")
+    if not shutil.which(pbi_tools_bin) and not os.path.exists(pbi_tools_bin):
+        return {}, creator
+
+    queries: Dict[str, str] = {}
     temp_workspace = tempfile.mkdtemp()
     try:
-        temp_pbix_path = os.path.join(temp_workspace, file_name)
-        import shutil, subprocess
+        base_name = os.path.basename(file_name or pbix_path)
+        temp_pbix_path = os.path.join(temp_workspace, base_name)
         shutil.copy2(pbix_path, temp_pbix_path)
-        
-        # Run pbi-tools on Windows
+
         subprocess.run(
-            [SETTINGS.get("PBI_TOOLS_PATH", "pbi-tools"), "extract", temp_pbix_path, "-modelSerialization", "Tmdl"],
-            capture_output=True, text=True, check=True
+            [pbi_tools_bin, "extract", temp_pbix_path, "-modelSerialization", "Tmdl"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
         )
 
-        extracted_folder_name = file_name[:-5]
-        extracted_root = os.path.join(temp_workspace, extracted_folder_name)
-        
-        for root_dir, _, files in os.walk(extracted_root):
-            for file_tmdl in files:
-                if file_tmdl.endswith(".tmdl"):
-                    file_path = os.path.join(root_dir, file_tmdl)
-                    try:
-                        with open(file_path, "r", encoding="utf-8-sig") as f:
-                            content = f.read()
-                            
-                        if file_tmdl.lower() == "expressions.tmdl":
-                            parts = re.split(r"^\s*expression\s+", content, flags=re.MULTILINE)
-                            for part in parts[1:]:
-                                match = re.match(r"([^=]+)=\s*(.*)", part, re.DOTALL)
-                                if match:
-                                    name = match.group(1).strip().strip("'").strip('"')
-                                    body = match.group(2).strip()
-                                    if body.startswith("```"):
-                                        pieces = body.split("```")
-                                        code = pieces[1].strip() if len(pieces) > 1 else body[3:].strip()
-                                    else:
-                                        code = re.split(r"^\s*(?:annotation|lineageTag|column|measure|queryGroup)\s*[:=]", body, flags=re.MULTILINE)[0].strip()
-                                    queries[name] = code
-                        else:
-                            table_name = os.path.splitext(file_tmdl)[0]
-                            match = re.search(r"^\s*(?:expression|source)\s*=\s*(.*)", content, re.MULTILINE | re.DOTALL)
-                            if match:
-                                body = match.group(1).strip()
-                                if body.startswith("```"):
-                                    pieces = body.split("```")
-                                    code = pieces[1].strip() if len(pieces) > 1 else body[3:].strip()
-                                else:
-                                    code = re.split(r"^\s*(?:annotation|lineageTag|column|measure|partition|hierarchy|queryGroup)\s*[:=]", body, flags=re.MULTILINE)[0].strip()
-                                queries[table_name] = code
-                    except Exception:
-                        pass
-    except subprocess.CalledProcessError as e:
-        print(f"PBI error: {e.stderr or e.stdout}")
-        return {"ERROR": f"PBI extract failed (Requires Windows): {e.stderr or e.stdout}"}, creator
+        extracted_root = os.path.join(temp_workspace, os.path.splitext(base_name)[0])
+        if os.path.isdir(extracted_root):
+            queries, _ = extract_pbip_mcode(extracted_root)
     except Exception as e:
-        print(f"PBI error: {e}")
-        return {"ERROR": str(e)}, creator
+        logger.warning(f"[BTVN] pbi-tools fallback error ({file_name}): {e}")
     finally:
-        import shutil
         shutil.rmtree(temp_workspace, ignore_errors=True)
     return queries, creator
+
 
 def extract_pbip_mcode(dataset_dir: str) -> tuple:
     creator = "Unknown"
     creator_path = os.path.join(dataset_dir, "creator.txt")
     if os.path.exists(creator_path):
-        with open(creator_path, "r", encoding="utf-8") as f:
-            creator = f.read().strip()
-            
-    queries = {}
-    for root_dir, _, files in os.walk(dataset_dir):
-        for file_tmdl in files:
-            if file_tmdl.endswith(".tmdl"):
-                file_path = os.path.join(root_dir, file_tmdl)
-                try:
-                    with open(file_path, "r", encoding="utf-8-sig") as f:
-                        content = f.read()
-                        
-                    if file_tmdl.lower() == "expressions.tmdl":
-                        parts = re.split(r"^\s*expression\s+", content, flags=re.MULTILINE)
-                        for part in parts[1:]:
-                            match = re.match(r"([^=]+)=\s*(.*)", part, re.DOTALL)
-                            if match:
-                                name = match.group(1).strip().strip("'").strip('"')
-                                body = match.group(2).strip()
-                                if body.startswith("```"):
-                                    pieces = body.split("```")
-                                    code = pieces[1].strip() if len(pieces) > 1 else body[3:].strip()
-                                else:
-                                    code = re.split(r"^\s*(?:annotation|lineageTag|column|measure|queryGroup)\s*[:=]", body, flags=re.MULTILINE)[0].strip()
-                                queries[name] = code
-                    else:
-                        table_name = os.path.splitext(file_tmdl)[0]
-                        match = re.search(r"^\s*(?:expression|source)\s*=\s*(.*)", content, re.MULTILINE | re.DOTALL)
-                        if match:
-                            body = match.group(1).strip()
-                            if body.startswith("```"):
-                                pieces = body.split("```")
-                                code = pieces[1].strip() if len(pieces) > 1 else body[3:].strip()
-                            else:
-                                code = re.split(r"^\s*(?:annotation|lineageTag|column|measure|partition|hierarchy|queryGroup)\s*[:=]", body, flags=re.MULTILINE)[0].strip()
-                            queries[table_name] = code
-                except Exception:
-                    pass
+        try:
+            with open(creator_path, "r", encoding="utf-8") as f:
+                creator = f.read().strip() or "Unknown"
+        except Exception:
+            pass
+
+    queries: Dict[str, str] = {}
+    for root_dir, dirs, files in os.walk(dataset_dir):
+        dirs[:] = [d for d in dirs if d.lower() not in IGNORED_DIRS and not d.startswith(".")]
+        for fname in files:
+            if _is_ignored_name(fname):
+                continue
+            file_path = os.path.join(root_dir, fname)
+            low = fname.lower()
+            try:
+                if low.endswith(".tmdl"):
+                    _parse_tmdl_file(file_path, queries)
+                elif low == "model.bim":
+                    _parse_model_bim(file_path, queries)
+            except Exception as e:
+                logger.debug(f"[BTVN] PBIP parse error ({file_path}): {e}")
     return queries, creator
-        
 
 
 def remove_source_lines(code: str) -> str:
@@ -241,7 +344,7 @@ def remove_source_lines(code: str) -> str:
     for line in lines:
         stripped = line.strip()
         if not skip:
-            if re.match(r'^(Source|Nguồn)\s*=', stripped, re.IGNORECASE):
+            if re.match(r"^(Source|Nguồn)\s*=", stripped, re.IGNORECASE):
                 skip = True
                 continue
             filtered.append(line)
@@ -253,195 +356,172 @@ def remove_source_lines(code: str) -> str:
                 continue
     return "\n".join(filtered)
 
+
 def remove_annotations(code: str) -> str:
-    if not code: return ""
-    return re.sub(r'(?i)\bmeta\s*\[.*?\]', '', code, flags=re.DOTALL)
+    if not code:
+        return ""
+    return re.sub(r"(?i)\bmeta\s*\[.*?\]", "", code, flags=re.DOTALL)
+
 
 def format_mcode_for_ui(code: str) -> str:
-    if not code: return ""
+    if not code:
+        return ""
     lines = code.splitlines()
     formatted = []
     for line in lines:
         stripped = line.strip()
-        if not stripped: continue
+        if not stripped:
+            continue
         if stripped.lower() == "let" or stripped.lower() == "in" or stripped.lower().startswith("in "):
             formatted.append(stripped)
         else:
             formatted.append("    " + stripped)
     return "\n".join(formatted)
 
+
 def clean_code_for_compare(code: str) -> str:
-    if not code: return ""
+    if not code:
+        return ""
     code = remove_source_lines(code)
     code = remove_annotations(code)
-    return re.sub(r'\s+', '', code).lower()
-
+    return re.sub(r"\s+", "", code).lower()
 
 
 def parse_and_normalize(mcode):
-    """Parse M code into normalized step expressions for comparison.
-    
-    Normalizations applied:
-    - Strip step names → replace with __STEP__
-    - Lowercase function names (Table.SelectRows → table.selectrows)
-    - Remove trailing commas
-    - Compress whitespace
-    - Sort column lists inside ReorderColumns/SelectColumns/RemoveColumns
-    - Skip 'Changed Type' / 'Đã Thay Đổi Loại' steps (redundant type changes)
-    - Strip meta annotations
-    """
+    """Parse M code into normalized step expressions for comparison."""
     if not mcode:
         return [], {}
-    
-    # Pre-clean: remove annotations
+
     mcode = remove_annotations(mcode)
-    
     lines = [l.strip() for l in mcode.splitlines() if l.strip() and l.lower() not in ["let", "in"]]
     norm_steps = []
     norm_to_name = {}
     step_names = []
-    
-    # First pass: extract step names
+
     for line in lines:
         match = re.match(r'^#?"([^"]+)"\s*=\s*(.*)', line)
         if not match:
-            match = re.match(r'^([a-zA-Z0-9_]+)\s*=\s*(.*)', line)
+            match = re.match(r"^([a-zA-Z0-9_]+)\s*=\s*(.*)", line)
         if match:
             step_names.append(match.group(1))
-            
-    # Sort step names by length descending to replace longest first
+
     step_names.sort(key=len, reverse=True)
-    
-    # Regex to detect Changed Type steps
-    changed_type_re = re.compile(
-        r'table\.transformcolumntypes\s*\(', re.IGNORECASE
-    )
-    # Regex to detect column-list functions whose argument order doesn't matter
+
+    changed_type_re = re.compile(r"table\.transformcolumntypes\s*\(", re.IGNORECASE)
     column_list_re = re.compile(
-        r'(table\.(?:reordercolumns|selectcolumns|removecolumns|removematchingrows))\s*\(',
-        re.IGNORECASE
+        r"(table\.(?:reordercolumns|selectcolumns|removecolumns|removematchingrows))\s*\(",
+        re.IGNORECASE,
     )
-    
+
     def sort_column_args(expr):
-        """Sort quoted column names inside { } to ignore column ordering."""
         def sort_braces(m):
             inner = m.group(1)
-            items = [x.strip() for x in inner.split(',')]
+            items = [x.strip() for x in inner.split(",")]
             items.sort(key=lambda x: x.lower())
-            return '{' + ', '.join(items) + '}'
-        return re.sub(r'\{([^{}]+)\}', sort_braces, expr)
-    
-    # Second pass: normalize expressions
+            return "{" + ", ".join(items) + "}"
+
+        return re.sub(r"\{([^{}]+)\}", sort_braces, expr)
+
     for line in lines:
         match = re.match(r'^#?"([^"]+)"\s*=\s*(.*)', line)
         if not match:
-            match = re.match(r'^([a-zA-Z0-9_]+)\s*=\s*(.*)', line)
-        
+            match = re.match(r"^([a-zA-Z0-9_]+)\s*=\s*(.*)", line)
+
         if match:
             name = match.group(1)
             expr = match.group(2)
-            
-            # Remove trailing comma
-            if expr.endswith(','):
+
+            if expr.endswith(","):
                 expr = expr[:-1].strip()
-                
-            # Replace all step name references in the expression
+
             for sname in step_names:
-                expr = expr.replace(f'#"{sname}"', '__STEP__')
-                if re.match(r'^[a-zA-Z0-9_]+$', sname):
-                    expr = re.sub(fr'\b{re.escape(sname)}\b', '__STEP__', expr)
-            
-            # Compress spaces
-            expr = re.sub(r'\s+', ' ', expr).strip()
-            
-            # Lowercase the entire expression for case-insensitive comparison
+                expr = expr.replace(f'#"{sname}"', "__STEP__")
+                if re.match(r"^[a-zA-Z0-9_]+$", sname):
+                    expr = re.sub(rf"\b{re.escape(sname)}\b", "__STEP__", expr)
+
+            expr = re.sub(r"\s+", " ", expr).strip()
             expr_lower = expr.lower()
-            
-            # Skip Changed Type steps (redundant type coercions)
+
             if changed_type_re.search(expr_lower):
-                # Check if the name also suggests it's a type change step
                 name_lower = name.lower()
-                is_type_step = any(kw in name_lower for kw in [
-                    'changed type', 'đã thay đổi loại', 'changedtype', 'đổi kiểu'
-                ])
-                if is_type_step:
-                    continue  # Skip this step entirely
-            
-            # Sort column lists for order-insensitive comparison
+                if any(kw in name_lower for kw in ["changed type", "đã thay đổi loại", "changedtype", "đổi kiểu"]):
+                    continue
+
             if column_list_re.search(expr_lower):
                 expr_lower = sort_column_args(expr_lower)
-            
+
             norm_steps.append(expr_lower)
             if expr_lower not in norm_to_name:
                 norm_to_name[expr_lower] = name
-                
+
     return norm_steps, norm_to_name
 
+
 def get_diff_feedback(student_code: str, expected_code: str) -> tuple:
-    """Compare student vs expected code and return (missing, extra, is_identical).
-    
-    Returns:
-        tuple: (missing_steps: list[str], extra_steps: list[str], is_identical: bool)
-    """
     if not student_code or not expected_code:
         return [], [], False
-        
+
     s_steps, s_map = parse_and_normalize(student_code)
     e_steps, e_map = parse_and_normalize(expected_code)
-    
-    # Quick check: if normalized steps are identical, it's a match
+
     if s_steps == e_steps:
         return [], [], True
-    
+
     diff = list(difflib.ndiff(e_steps, s_steps))
-    
     missing = []
     extra = []
-    
+
     for line in diff:
-        if line.startswith('- '):
+        if line.startswith("- "):
             expr = line[2:]
             name = e_map.get(expr, expr)
-            if len(name) > 50: name = name[:50] + "..."
+            if len(name) > 50:
+                name = name[:50] + "..."
             if name not in missing:
                 missing.append(name)
-        elif line.startswith('+ '):
+        elif line.startswith("+ "):
             expr = line[2:]
             name = s_map.get(expr, expr)
-            if len(name) > 50: name = name[:50] + "..."
+            if len(name) > 50:
+                name = name[:50] + "..."
             if name not in extra:
                 extra.append(name)
-                
+
     return missing, extra, False
 
+
 def format_diff_message(missing: list, extra: list) -> str:
-    """Format missing/extra steps into a human-readable feedback string."""
     msg = ""
     if missing:
-        missing_str = ', '.join(missing[:2])
+        missing_str = ", ".join(missing[:2])
         if len(missing) > 2:
             missing_str += " và một số bước khác"
         msg += f"\n  - Lỗi: Bạn đang thực hiện thiếu bước '{missing_str}'"
     if extra:
-        extra_str = ', '.join(extra[:2])
+        extra_str = ", ".join(extra[:2])
         if len(extra) > 2:
             extra_str += " và một số bước khác"
         msg += f"\n  - Lỗi: Dư hoặc làm sai ở bước '{extra_str}'"
     return msg
+
 
 def filter_queries(queries: dict) -> dict:
     valid = {}
     for table_name, full_steps in queries.items():
         name_lower = table_name.strip().lower()
         steps_clean = full_steps.strip()
-        if not steps_clean or steps_clean.isspace(): continue
+        if not steps_clean or steps_clean.isspace():
+            continue
 
-        if name_lower.startswith("datetabletemplate") or name_lower.startswith("localdatetable"): continue
+        if name_lower.startswith("datetabletemplate") or name_lower.startswith("localdatetable"):
+            continue
 
-        is_transform_sample = ("transform sample file" in name_lower or "biến đổi tệp mẫu" in name_lower)
+        is_transform_sample = "transform sample file" in name_lower or "biến đổi tệp mẫu" in name_lower
         is_bad_name = (
-            re.match(r"^(sample file|tệp mẫu|transform file|chuyển đổi tệp|chuyển đổi tệp mẫu)(\s*\(\d+\))?$", name_lower) is not None
-            or name_lower.startswith("parameter") or name_lower.startswith("tham số")
+            re.match(r"^(sample file|tệp mẫu|transform file|chuyển đổi tệp|chuyển đổi tệp mẫu)(\s*\(\d+\))?$", name_lower)
+            is not None
+            or name_lower.startswith("parameter")
+            or name_lower.startswith("tham số")
         )
         is_binary_function = bool(re.search(r"\(\s*Parameter\d*\s+as\s+binary\s*\)\s*=>", steps_clean))
         is_sample_binding = "FunctionQueryBinding" in steps_clean
@@ -450,62 +530,106 @@ def filter_queries(queries: dict) -> dict:
         if is_bad_name or is_binary_function or is_sample_binding or is_param_query:
             if not is_transform_sample:
                 continue
-        
+
         valid[table_name] = full_steps
     return valid
 
-def process_queries_for_records(student_queries: dict, answer_queries: dict, display_name: str, file_type: str, records: list, creator: str = "Unknown", api_key: Optional[str] = None):
+
+def process_queries_for_records(
+    student_queries: dict,
+    answer_queries: dict,
+    display_name: str,
+    file_type: str,
+    records: list,
+    creator: str = "Unknown",
+    api_key: Optional[str] = None,
+    ai_cache: Optional[Dict[Tuple[str, str], dict]] = None,
+    ai_cache_lock: Optional[threading.Lock] = None,
+):
     valid_s_queries = filter_queries(student_queries)
     file_type_label = "Power BI Project (.pbip)" if file_type == ".pbip" else ("Power BI" if file_type == ".pbix" else "Excel")
 
-    # ===== CASE 1: No answer key at all → AI no-answer for each query =====
+    def _cache_get(k: Tuple[str, str]) -> Optional[dict]:
+        if ai_cache is None:
+            return None
+        if ai_cache_lock:
+            with ai_cache_lock:
+                return ai_cache.get(k)
+        return ai_cache.get(k)
+
+    def _cache_set(k: Tuple[str, str], val: dict) -> None:
+        if ai_cache is None:
+            return
+        if ai_cache_lock:
+            with ai_cache_lock:
+                ai_cache[k] = val
+        else:
+            ai_cache[k] = val
+
+    # ===== CASE 1: No answer key → batch AI evaluation (1 call/file thay vì N call/bảng) =====
     if not answer_queries:
+        to_grade = []
+        cached_map: Dict[str, dict] = {}
+        for s_name, f_steps in valid_s_queries.items():
+            ckey = (clean_code_for_compare(f_steps), "")
+            hit = _cache_get(ckey)
+            if hit:
+                cached_map[s_name] = hit
+            else:
+                to_grade.append({"table_name": s_name, "student_code": f_steps, "expected_code": ""})
+
+        ai_results_map: Dict[str, dict] = {}
+        if to_grade:
+            try:
+                batch_results = grade_batch_with_ai(to_grade, api_key=api_key)
+                if batch_results:
+                    for r in batch_results:
+                        t_key = str(r.get("table_name", "")).strip().lower()
+                        if t_key:
+                            ai_results_map[t_key] = r
+            except Exception as e:
+                logger.warning(f"[BTVN No-Answer Batch AI] Lỗi: {e}")
+
         for s_name, f_steps in valid_s_queries.items():
             status = "Chưa có đáp án"
             feedback = ""
-            
-            try:
-                ai_result = grade_with_ai_no_answer(f_steps, s_name, api_key=api_key)
-                if ai_result and "status" in ai_result and "feedback" in ai_result:
-                    status = ai_result["status"]
-                    feedback = ai_result["feedback"]
-            except Exception:
-                pass
-                
-            records.append({
-                "id": f"{display_name}_{s_name}",
-                "student_file": display_name,
-                "creator": creator,
-                "file_type": file_type_label,
-                "table_name": s_name,
-                "status": status,
-                "feedback": feedback,
-                "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
-                "expected_code": "",
-                "diff_msg": ""
-            })
+            ai_result = cached_map.get(s_name) or ai_results_map.get(s_name.strip().lower())
+            if ai_result and "status" in ai_result and "feedback" in ai_result:
+                status = ai_result["status"]
+                feedback = ai_result["feedback"]
+                _cache_set((clean_code_for_compare(f_steps), ""), {"status": status, "feedback": feedback})
+
+            records.append(
+                {
+                    "id": f"{display_name}_{s_name}",
+                    "student_file": display_name,
+                    "creator": creator,
+                    "file_type": file_type_label,
+                    "table_name": s_name,
+                    "status": status,
+                    "feedback": feedback,
+                    "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
+                    "expected_code": "",
+                    "diff_msg": "",
+                }
+            )
         return
 
     # ===== CASE 2: Has answer key → 3-tier deterministic/AI grading =====
-
-    # Step 1: Compute pairwise scores for matching student queries to answer queries
     scores = []
     for s_name, s_code in valid_s_queries.items():
         s_clean = clean_code_for_compare(s_code)
-        s_name_clean = re.sub(r'[^a-zA-Z0-9]', '', s_name).lower()
-        
+        s_name_clean = re.sub(r"[^a-zA-Z0-9]", "", s_name).lower()
+
         for a_name, a_code in answer_queries.items():
             a_clean = clean_code_for_compare(a_code)
-            a_name_clean = re.sub(r'[^a-zA-Z0-9]', '', a_name).lower()
-            
-            sim = difflib.SequenceMatcher(None, s_clean, a_clean).ratio()
+            a_name_clean = re.sub(r"[^a-zA-Z0-9]", "", a_name).lower()
+
+            sim = 1.0 if (s_clean == a_clean and s_clean) else difflib.SequenceMatcher(None, s_clean, a_clean).ratio()
             name_sim = difflib.SequenceMatcher(None, s_name.lower(), a_name.lower()).ratio()
             name_sim_clean = difflib.SequenceMatcher(None, s_name_clean, a_name_clean).ratio()
             best_name_sim = max(name_sim, name_sim_clean)
-            
-            if s_clean == a_clean and s_clean:
-                sim = 1.0
-                
+
             if s_name_clean == a_name_clean and s_name_clean != "":
                 final_score = sim + 3.0
             elif best_name_sim > 0.8:
@@ -514,7 +638,7 @@ def process_queries_for_records(student_queries: dict, answer_queries: dict, dis
                 final_score = sim + best_name_sim * 1.0
             else:
                 final_score = sim + best_name_sim * 0.5
-                
+
             scores.append((final_score, sim, s_name, a_name))
 
     scores.sort(key=lambda x: x[0], reverse=True)
@@ -525,178 +649,241 @@ def process_queries_for_records(student_queries: dict, answer_queries: dict, dis
 
     for score, raw_sim, s_name, a_name in scores:
         if s_name not in matched_s and a_name not in matched_a:
-            # Phase 1: Deterministic High-Confidence Match
             if score >= 1.2 or raw_sim > 0.85:
                 pairs.append((s_name, a_name, raw_sim))
                 matched_s.add(s_name)
                 matched_a.add(a_name)
 
-    # Phase 2: AI Fallback Match for remaining tables
     unmapped_s = {k: v for k, v in valid_s_queries.items() if k not in matched_s}
     unmapped_a = {k: v for k, v in answer_queries.items() if k not in matched_a}
-    
+
     if unmapped_s and unmapped_a:
         try:
-            from backend.btvn_grader import match_tables_with_ai
             ai_mapping = match_tables_with_ai(unmapped_s, unmapped_a, api_key=api_key)
-            
             for s_name, a_name in ai_mapping.items():
-                if s_name not in matched_s and a_name not in matched_a:
+                if s_name in valid_s_queries and a_name in answer_queries and s_name not in matched_s and a_name not in matched_a:
                     raw_sim = next((p[1] for p in scores if p[2] == s_name and p[3] == a_name), 0.0)
                     pairs.append((s_name, a_name, raw_sim))
                     matched_s.add(s_name)
                     matched_a.add(a_name)
         except Exception as e:
-            print(f"[Hybrid Mapping] Lỗi gọi AI: {e}")
+            logger.warning(f"[Hybrid Mapping] Lỗi gọi AI: {e}")
 
-    # Phase 3: Greedy Fallback (Code Similarity)
-    # Nếu AI bỏ sót hoặc lỗi, ta ghép các bảng còn lại dựa trên điểm số giống nhau của code (raw_sim) hoặc tên (score)
     for score, raw_sim, s_name, a_name in scores:
         if s_name not in matched_s and a_name not in matched_a:
-            if score >= 0.1 or raw_sim >= 0.05:  # Tiêu chuẩn hạ thấp để vét cạn
+            if score >= 0.1 or raw_sim >= 0.05:
                 pairs.append((s_name, a_name, raw_sim))
                 matched_s.add(s_name)
                 matched_a.add(a_name)
 
-    # Step 2: Classify each student query into tiers A and C
-    tier_a = []  # Deterministic match → no AI needed
-    tier_c = []  # Diff exists → needs AI
-    unmatched = []  # No matching answer query
-    
+    tier_a = []
+    tier_c = []
+    unmatched = []
+
     for s_name, f_steps in valid_s_queries.items():
         match = next((p for p in pairs if p[0] == s_name), None)
-        
         if not match:
-            # Query doesn't match any answer → deterministic feedback (no AI)
             unmatched.append(s_name)
             continue
-            
+
         a_name = match[1]
         expected_mcode = answer_queries[a_name]
-        
+
         name_reminder = ""
         if s_name.lower() != a_name.lower():
             name_reminder = f"\n- Lưu ý: Chị nhớ đổi lại tên bảng thành '{a_name}' cho đúng yêu cầu nhé!"
-        
-        # --- Tier A: Exact match (after normalization) ---
+
         if clean_code_for_compare(f_steps) == clean_code_for_compare(expected_mcode):
             tier_a.append((s_name, a_name, f_steps, expected_mcode, name_reminder))
             continue
-        
-        # --- Check with advanced normalization ---
-        missing, extra, is_identical = get_diff_feedback(f_steps, expected_mcode)
-        
+
+        _, _, is_identical = get_diff_feedback(f_steps, expected_mcode)
         if is_identical:
-            # Normalized steps are identical (different only in naming/types/ordering)
             tier_a.append((s_name, a_name, f_steps, expected_mcode, name_reminder))
         else:
-            # --- Tier C: Diff exists, use AI to judge for concise, smart feedback ---
             tier_c.append((s_name, a_name, f_steps, expected_mcode, name_reminder))
-    
-    # Step 3: Process Tier A — Deterministic "Đúng hoàn toàn" (no AI)
+
     for s_name, a_name, f_steps, expected_mcode, name_reminder in tier_a:
-        records.append({
-            "id": f"{display_name}_{s_name}",
-            "student_file": display_name,
-            "creator": creator,
-            "file_type": file_type_label,
-            "table_name": s_name,
-            "status": "Đúng hoàn toàn",
-            "feedback": f"- Bài làm đã thực hiện chính xác các bước.{name_reminder}",
-            "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
-            "expected_code": format_mcode_for_ui(remove_annotations(remove_source_lines(expected_mcode))),
-            "diff_msg": ""
-        })
-    
-    # Step 4: Process Tier C — Batch AI call for mismatched tables
-    if tier_c:
-        ai_results_map = {}
-        
-        try:
-            from backend.btvn_grader import grade_batch_with_ai
-            batch_input = [
-                {"table_name": s_name, "student_code": f_steps, "expected_code": expected_mcode}
-                for s_name, a_name, f_steps, expected_mcode, name_reminder in tier_c
-            ]
-            batch_results = grade_batch_with_ai(batch_input, api_key=api_key)
-            
-            if batch_results:
-                for r in batch_results:
-                    ai_results_map[r["table_name"]] = r
-        except Exception as e:
-            print(f"[Batch AI] Lỗi: {e}")
-        
-        for s_name, a_name, f_steps, expected_mcode, name_reminder in tier_c:
-            ai_result = ai_results_map.get(s_name)
-            
-            if ai_result and "status" in ai_result and "feedback" in ai_result:
-                status = ai_result["status"]
-                feedback = ai_result["feedback"]
-                if name_reminder:
-                    feedback += name_reminder
-                diff_msg = " [AI]"
-            else:
-                # Fallback: use deterministic diff
-                missing, extra, _ = get_diff_feedback(f_steps, expected_mcode)
-                diff_msg = format_diff_message(missing, extra)
-                status = "Sai logic/Sai steps"
-                feedback = f"- Lỗi sai: Bảng '{s_name}' đang thực hiện thiếu hoặc sai bước so với đáp án '{a_name}'.{diff_msg}{name_reminder}\n- Cách sửa: Bạn hãy xem lại và chỉnh sửa nhé!"
-            
-            records.append({
+        records.append(
+            {
                 "id": f"{display_name}_{s_name}",
                 "student_file": display_name,
                 "creator": creator,
                 "file_type": file_type_label,
                 "table_name": s_name,
-                "status": status,
-                "feedback": feedback,
+                "status": "Đúng hoàn toàn",
+                "feedback": f"- Bài làm đã thực hiện chính xác các bước.{name_reminder}",
                 "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
                 "expected_code": format_mcode_for_ui(remove_annotations(remove_source_lines(expected_mcode))),
-                "diff_msg": diff_msg
-            })
-    
-    # Step 6: Process unmatched queries — deterministic feedback (no AI waste)
+                "diff_msg": "",
+            }
+        )
+
+    if tier_c:
+        cached_results: Dict[str, dict] = {}
+        batch_input = []
+        for s_name, a_name, f_steps, expected_mcode, _ in tier_c:
+            ckey = (clean_code_for_compare(f_steps), clean_code_for_compare(expected_mcode))
+            hit = _cache_get(ckey)
+            if hit:
+                cached_results[s_name] = hit
+            else:
+                batch_input.append({"table_name": s_name, "student_code": f_steps, "expected_code": expected_mcode})
+
+        ai_results_map: Dict[str, dict] = {}
+        if batch_input:
+            try:
+                batch_results = grade_batch_with_ai(batch_input, api_key=api_key)
+                if batch_results:
+                    for r in batch_results:
+                        t_key = str(r.get("table_name", "")).strip().lower()
+                        if t_key:
+                            ai_results_map[t_key] = r
+            except Exception as e:
+                logger.warning(f"[Batch AI] Lỗi: {e}")
+
+        for s_name, a_name, f_steps, expected_mcode, name_reminder in tier_c:
+            ai_result = cached_results.get(s_name) or ai_results_map.get(s_name.strip().lower())
+
+            if ai_result and "status" in ai_result and "feedback" in ai_result:
+                status = ai_result["status"]
+                feedback = ai_result["feedback"]
+                ckey = (clean_code_for_compare(f_steps), clean_code_for_compare(expected_mcode))
+                _cache_set(ckey, {"status": status, "feedback": feedback})
+                if name_reminder:
+                    feedback += name_reminder
+                diff_msg = " [AI]"
+            else:
+                missing, extra, _ = get_diff_feedback(f_steps, expected_mcode)
+                diff_msg = format_diff_message(missing, extra)
+                status = "Sai logic/Sai steps"
+                feedback = (
+                    f"- Lỗi sai: Bảng '{s_name}' đang thực hiện thiếu hoặc sai bước so với đáp án '{a_name}'."
+                    f"{diff_msg}{name_reminder}\n- Cách sửa: Bạn hãy xem lại và chỉnh sửa nhé!"
+                )
+
+            records.append(
+                {
+                    "id": f"{display_name}_{s_name}",
+                    "student_file": display_name,
+                    "creator": creator,
+                    "file_type": file_type_label,
+                    "table_name": s_name,
+                    "status": status,
+                    "feedback": feedback,
+                    "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
+                    "expected_code": format_mcode_for_ui(remove_annotations(remove_source_lines(expected_mcode))),
+                    "diff_msg": diff_msg,
+                }
+            )
+
     for s_name in unmatched:
         f_steps = valid_s_queries[s_name]
-        records.append({
-            "id": f"{display_name}_{s_name}",
-            "student_file": display_name,
-            "creator": creator,
-            "file_type": file_type_label,
-            "table_name": s_name,
-            "status": "Tên bảng sai/Dư bảng",
-            "feedback": f"- Bảng '{s_name}': Bảng này không khớp với bất kỳ bảng nào trong đáp án. Có thể bạn đặt sai tên hoặc bảng này dư thừa.\n- Cách sửa: Kiểm tra lại tên bảng cho đúng với yêu cầu bài tập nhé!",
-            "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
-            "expected_code": "",
-            "diff_msg": ""
-        })
+        records.append(
+            {
+                "id": f"{display_name}_{s_name}",
+                "student_file": display_name,
+                "creator": creator,
+                "file_type": file_type_label,
+                "table_name": s_name,
+                "status": "Tên bảng sai/Dư bảng",
+                "feedback": (
+                    f"- Bảng '{s_name}': Bảng này không khớp với bất kỳ bảng nào trong đáp án. "
+                    "Có thể bạn đặt sai tên hoặc bảng này dư thừa.\n"
+                    "- Cách sửa: Kiểm tra lại tên bảng cho đúng với yêu cầu bài tập nhé!"
+                ),
+                "student_code": format_mcode_for_ui(remove_annotations(remove_source_lines(f_steps))),
+                "expected_code": "",
+                "diff_msg": "",
+            }
+        )
 
+
+def _discover_submission_items(temp_input: str) -> List[Tuple[str, str, str]]:
+    """Quét toàn bộ thư mục upload (hỗ trợ nhiều folder con, .Dataset, .SemanticModel, model.bim, .tmdl, .pbix, .xlsx).
+    Trả về danh sách (item_type: '.pbip'|'.pbix'|'.xlsx', full_path, display_name).
+    """
+    items: List[Tuple[str, str, str]] = []
+    pbip_roots: List[str] = []
+
+    def _under_pbip(path: str) -> bool:
+        return any(path == pr or path.startswith(pr + os.sep) for pr in pbip_roots)
+
+    for root_dir, dirs, files in os.walk(temp_input):
+        dirs[:] = sorted(d for d in dirs if d.lower() not in IGNORED_DIRS and not d.startswith("."))
+        if _under_pbip(root_dir):
+            dirs[:] = []
+            continue
+
+        # 1. Nhận diện thư mục .Dataset / .SemanticModel
+        remaining_dirs = []
+        for d in dirs:
+            full_d = os.path.join(root_dir, d)
+            if d.lower().endswith(PBIP_DIR_SUFFIXES):
+                pbip_roots.append(full_d)
+                display_name = os.path.relpath(full_d, temp_input).replace("\\", "/")
+                items.append((".pbip", full_d, display_name))
+            else:
+                remaining_dirs.append(d)
+        dirs[:] = remaining_dirs
+
+        # 2. Nhận diện thư mục PBIP tự đặt tên (chứa trực tiếp model.bim hoặc *.tmdl)
+        clean_files = sorted(f for f in files if not _is_ignored_name(f))
+        has_pbip_files = any(f.lower() == "model.bim" or f.lower().endswith(".tmdl") for f in clean_files)
+        if has_pbip_files:
+            # Nếu đang ở trong thư mục con `tables/` hoặc `definition/`, gom lên thư mục bài làm cha hợp lý
+            project_dir = root_dir
+            parent_name = os.path.basename(project_dir).lower()
+            if parent_name == "tables" and os.path.basename(os.path.dirname(project_dir)).lower() == "definition":
+                project_dir = os.path.dirname(os.path.dirname(project_dir))
+            elif parent_name == "definition":
+                project_dir = os.path.dirname(project_dir)
+
+            if not _under_pbip(project_dir) and os.path.abspath(project_dir) != os.path.abspath(temp_input):
+                pbip_roots.append(project_dir)
+                display_name = os.path.relpath(project_dir, temp_input).replace("\\", "/")
+                items.append((".pbip", project_dir, display_name))
+                dirs[:] = []
+                continue
+            elif not _under_pbip(root_dir):
+                pbip_roots.append(root_dir)
+                display_name = os.path.relpath(root_dir, temp_input).replace("\\", "/")
+                if display_name == ".":
+                    display_name = "PBIP_Project"
+                items.append((".pbip", root_dir, display_name))
+                continue
+
+        # 3. Nhận diện file đơn lẻ .pbix / .xlsx
+        for fname in clean_files:
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in (".pbix", ".xlsx"):
+                continue
+            file_path = os.path.join(root_dir, fname)
+            if _under_pbip(file_path):
+                continue
+            display_name = os.path.relpath(file_path, temp_input).replace("\\", "/")
+            items.append((ext, file_path, display_name))
+
+    return items
 
 
 def _extract_queries_from_path(target_path: str) -> Dict[str, str]:
     extracted: Dict[str, str] = {}
     if os.path.isdir(target_path):
-        if target_path.endswith(".Dataset"):
+        _expand_zips_in_dir(target_path)
+        if target_path.lower().endswith(PBIP_DIR_SUFFIXES):
             q, _ = extract_pbip_mcode(target_path)
             for k, v in q.items():
                 if v and not v.isspace():
                     extracted[k] = v
-        for root_dir, dirs, files in os.walk(target_path):
-            for d in dirs:
-                full_d = os.path.join(root_dir, d)
-                if d.endswith(".Dataset"):
-                    q, _ = extract_pbip_mcode(full_d)
-                    for k, v in q.items():
-                        if v and not v.isspace():
-                            extracted[k] = v
-            for file in files:
-                fp = os.path.join(root_dir, file)
-                ext = os.path.splitext(file)[1].lower()
-                q = {}
-                if ext == ".pbix":
-                    q, _ = extract_pbix_mcode(fp, file)
-                elif ext == ".xlsx":
-                    q, _ = extract_excel_mcode(fp, fp)
+        else:
+            for item_type, item_path, display_name in _discover_submission_items(target_path):
+                if item_type == ".pbip":
+                    q, _ = extract_pbip_mcode(item_path)
+                elif item_type == ".pbix":
+                    q, _ = extract_pbix_mcode(item_path, display_name)
+                else:
+                    q, _ = extract_excel_mcode(item_path, display_name)
                 for k, v in q.items():
                     if v and not v.isspace():
                         extracted[k] = v
@@ -707,10 +894,104 @@ def _extract_queries_from_path(target_path: str) -> Dict[str, str]:
             q, _ = extract_pbix_mcode(target_path, os.path.basename(target_path))
         elif ext == ".xlsx":
             q, _ = extract_excel_mcode(target_path, target_path)
+        elif ext == ".zip":
+            tmp_dir = tempfile.mkdtemp()
+            try:
+                _extract_zip_safely(target_path, tmp_dir)
+                return _extract_queries_from_path(tmp_dir)
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
         for k, v in q.items():
             if v and not v.isspace():
                 extracted[k] = v
     return filter_queries(extracted)
+
+
+def _grade_single_item(
+    item: Tuple[str, str, str],
+    answer_queries: Dict[str, str],
+    api_key: str,
+    ai_cache: Dict[Tuple[str, str], dict],
+    ai_cache_lock: threading.Lock,
+) -> List[Dict[str, Any]]:
+    item_type, item_path, display_name = item
+    item_records: List[Dict[str, Any]] = []
+
+    if item_type == ".pbip":
+        queries, creator = extract_pbip_mcode(item_path)
+        if creator == "Unknown":
+            creator = extract_creator("", display_name)
+        if not queries:
+            item_records.append(
+                {
+                    "id": f"{display_name}_error",
+                    "student_file": display_name,
+                    "creator": creator,
+                    "file_type": "Power BI Project (.pbip)",
+                    "table_name": "(Không có Query)",
+                    "status": "Lỗi/Không có Code",
+                    "feedback": "Không tìm thấy file model.bim/.tmdl hoặc không có M Code trong thư mục này.",
+                    "student_code": "",
+                    "expected_code": "",
+                    "diff_msg": "",
+                }
+            )
+            return item_records
+        process_queries_for_records(
+            queries, answer_queries, display_name, ".pbip", item_records, creator, api_key=api_key, ai_cache=ai_cache, ai_cache_lock=ai_cache_lock
+        )
+        return item_records
+
+    if item_type == ".pbix":
+        queries, creator = extract_pbix_mcode(item_path, display_name)
+    else:
+        queries, creator = extract_excel_mcode(item_path, display_name)
+
+    if not queries:
+        item_records.append(
+            {
+                "id": f"{display_name}_error",
+                "student_file": display_name,
+                "creator": creator,
+                "file_type": "Power BI" if item_type == ".pbix" else "Excel",
+                "table_name": "(Không có Query)",
+                "status": "Lỗi/Không có Code",
+                "feedback": "Không thể trích xuất M Code từ file này (file không có Power Query hoặc định dạng nén mới cần chuyển sang .pbip/.xlsx).",
+                "student_code": "",
+                "expected_code": "",
+                "diff_msg": "",
+            }
+        )
+        return item_records
+
+    process_queries_for_records(
+        queries, answer_queries, display_name, item_type, item_records, creator, api_key=api_key, ai_cache=ai_cache, ai_cache_lock=ai_cache_lock
+    )
+    return item_records
+
+
+def _run_grading_pipeline(temp_input: str, answer_queries: Dict[str, str], api_key: str) -> List[Dict[str, Any]]:
+    _expand_zips_in_dir(temp_input)
+    items = _discover_submission_items(temp_input)
+    if not items:
+        return []
+
+    ai_cache: Dict[Tuple[str, str], dict] = {}
+    ai_cache_lock = threading.Lock()
+
+    if len(items) == 1:
+        return _grade_single_item(items[0], answer_queries, api_key, ai_cache, ai_cache_lock)
+
+    workers = min(MAX_GRADE_WORKERS, len(items))
+    records: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [
+            executor.submit(_grade_single_item, item, answer_queries, api_key, ai_cache, ai_cache_lock)
+            for item in items
+        ]
+        for fut in futures:
+            records.extend(fut.result())
+    return records
 
 
 @router.get("/settings")
@@ -746,90 +1027,40 @@ async def grade_upload(
                 if ans_record.queries_json and isinstance(ans_record.queries_json, dict) and len(ans_record.queries_json) > 0:
                     answer_queries = filter_queries(dict(ans_record.queries_json))
                 elif os.path.exists(ans_record.file_path):
-                    answer_queries = _extract_queries_from_path(ans_record.file_path)
+                    answer_queries = await asyncio.to_thread(_extract_queries_from_path, ans_record.file_path)
                     if answer_queries:
                         ans_record.queries_json = answer_queries
                         db.commit()
                 else:
                     raise HTTPException(
                         status_code=400,
-                        detail=f"File đáp án '[{ans_record.course}] Buổi {ans_record.session_number}' không còn tồn tại trên server và chưa có dữ liệu M Code trong DB. Vui lòng upload lại đáp án."
+                        detail=f"File đáp án '[{ans_record.course}] Buổi {ans_record.session_number}' không còn tồn tại trên server và chưa có dữ liệu M Code trong DB. Vui lòng upload lại đáp án.",
                     )
         elif answer_files:
             for ans in answer_files:
-                if ans and ans.filename:
-                    safe_filename = ans.filename.replace("\\", "/").lstrip("/")
-                    ans_path = os.path.join(temp_dapan, safe_filename)
-                    os.makedirs(os.path.dirname(ans_path), exist_ok=True)
-                    content = await ans.read()
-                    with open(ans_path, "wb") as f:
-                        f.write(content)
-            answer_queries = _extract_queries_from_path(temp_dapan)
+                if not ans or not ans.filename:
+                    continue
+                ans_path = _safe_join(temp_dapan, ans.filename)
+                if not ans_path:
+                    continue
+                os.makedirs(os.path.dirname(ans_path), exist_ok=True)
+                content = await ans.read()
+                with open(ans_path, "wb") as f:
+                    f.write(content)
+            answer_queries = await asyncio.to_thread(_extract_queries_from_path, temp_dapan)
 
         for sf in student_files:
             if not sf.filename:
                 continue
-            safe_filename = sf.filename.replace("\\", "/").lstrip("/")
-            sf_path = os.path.join(temp_input, safe_filename)
+            sf_path = _safe_join(temp_input, sf.filename)
+            if not sf_path:
+                continue
             os.makedirs(os.path.dirname(sf_path), exist_ok=True)
             content = await sf.read()
             with open(sf_path, "wb") as f:
                 f.write(content)
 
-        records: List[Dict[str, Any]] = []
-        processed_datasets = set()
-
-        for root_dir, dirs, files in os.walk(temp_input):
-            for d in dirs:
-                if d.endswith(".Dataset"):
-                    full_d = os.path.join(root_dir, d)
-                    processed_datasets.add(full_d)
-                    queries, creator = extract_pbip_mcode(full_d)
-                    display_name = os.path.relpath(full_d, temp_input)
-                    if not queries:
-                        records.append({
-                            "id": f"{display_name}_error",
-                            "student_file": display_name,
-                            "creator": creator,
-                            "file_type": "Power BI Project (.pbip)",
-                            "table_name": "(Không có Query)",
-                            "status": "Lỗi/Không có Code",
-                            "feedback": "Không tìm thấy file model.bim/.tmdl hoặc không có M Code trong thư mục .Dataset.",
-                            "student_code": "",
-                            "expected_code": "",
-                            "diff_msg": "",
-                        })
-                    else:
-                        process_queries_for_records(queries, answer_queries, display_name, ".pbip", records, creator, api_key=api_key)
-
-            for file in files:
-                file_path = os.path.join(root_dir, file)
-                if any(file_path.startswith(ds) for ds in processed_datasets):
-                    continue
-                ext = os.path.splitext(file)[1].lower()
-                if ext not in (".pbix", ".xlsx"):
-                    continue
-                display_name = os.path.relpath(file_path, temp_input)
-                if ext == ".pbix":
-                    queries, creator = extract_pbix_mcode(file_path, display_name)
-                else:
-                    queries, creator = extract_excel_mcode(file_path, display_name)
-
-                if not queries:
-                    records.append({
-                        "id": f"{display_name}_error",
-                        "student_file": display_name,
-                        "creator": creator,
-                        "file_type": "Power BI" if ext == ".pbix" else "Excel",
-                        "table_name": "(Không có Query)",
-                        "status": "Lỗi/Không có Code",
-                        "feedback": "Không thể trích xuất M Code từ file này (file không có Power Query hoặc định dạng nén mới cần chuyển sang .pbip/.xlsx).",
-                        "student_code": "",
-                        "expected_code": "",
-                        "diff_msg": "",
-                    })
-                else:
-                    process_queries_for_records(queries, answer_queries, display_name, ext, records, creator, api_key=api_key)
+        records = await asyncio.to_thread(_run_grading_pipeline, temp_input, answer_queries, api_key)
 
         return {
             "records": records,
@@ -889,14 +1120,15 @@ async def upload_answer_file(
         os.makedirs(final_path, exist_ok=True)
         for idx, up_file in enumerate(upload_list):
             rel_path = (paths[idx] if paths and idx < len(paths) else up_file.filename) or f"file_{idx}"
-            clean_path = rel_path.replace("\\", "/").lstrip("/")
-            full_fp = os.path.join(final_path, clean_path)
+            full_fp = _safe_join(final_path, rel_path)
+            if not full_fp:
+                continue
             os.makedirs(os.path.dirname(full_fp), exist_ok=True)
             content = await up_file.read()
             with open(full_fp, "wb") as f:
                 f.write(content)
 
-    extracted_queries = _extract_queries_from_path(final_path)
+    extracted_queries = await asyncio.to_thread(_extract_queries_from_path, final_path)
 
     existing = (
         db.query(BtvnAnswerFile)
@@ -950,4 +1182,3 @@ def delete_answer_file(answer_id: int, db: Session = Depends(get_db)):
     db.delete(ans)
     db.commit()
     return {"ok": True}
-

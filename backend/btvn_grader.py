@@ -1,6 +1,9 @@
 import json
 import logging
 import os
+import re
+import threading
+import time
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -10,8 +13,12 @@ logger = logging.getLogger(__name__)
 GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.0-flash",
-    "gemini-1.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
 ]
+
+BATCH_CHUNK_SIZE = 8
+_THREAD_LOCAL = threading.local()
 
 SYSTEM_PROMPT = """
 Bạn là một trợ giảng môn học Power BI (Data Analytics). 
@@ -40,7 +47,7 @@ LƯU Ý QUAN TRỌNG: KHÔNG ĐƯỢC XUỐNG DÒNG TRONG CHUỖI JSON (Raw newl
 
 Trong đó:
 - "status": CHỈ ĐƯỢC CHỌN 1 TRONG 3 GIÁ TRỊ: "Đúng hoàn toàn", "Đúng hoàn toàn (Lệch cực nhỏ)", "Sai logic/Sai steps".
-- "feedback": Nhận xét cực kỳ ngắn gọn trình bày dưới dạng gạch đầu dòng. MẶC ĐỊNH luôn luôn xưng hô bản thân là "em" và gọi học viên là "chị". TUYỆT ĐỊNH KHÔNG thêm các câu chào hỏi vào feedback. 
+- "feedback": Nhận xét cực kỳ ngắn gọn trình bày dưới dạng gạch đầu dòng. MẶC ĐỊNH luôn luôn xưng hô bản thân là "em" và gọi học viên là "chị". TUYỆT ĐỐI KHÔNG thêm các câu chào hỏi vào feedback. 
 LƯU Ý QUAN TRỌNG CHO MỤC FEEDBACK: Nếu "status" là "Đúng hoàn toàn", BẠN CHỈ ĐƯỢC PHÉP IN RA ĐÚNG 1 CÂU DUY NHẤT LÀ: "- Bài làm đã thực hiện chính xác các bước." - KHÔNG liệt kê các bước đã làm, KHÔNG khen ngợi dài dòng.
 
 Ví dụ (CHÚ Ý CÁCH DÙNG \\n):
@@ -71,10 +78,33 @@ Trong đó:
 """
 
 
+def _get_http_session() -> requests.Session:
+    session = getattr(_THREAD_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        _THREAD_LOCAL.session = session
+    return session
+
+
 def _resolve_api_key(api_key: Optional[str] = None) -> str:
     if api_key and api_key.strip():
         return api_key.strip()
     return os.getenv("GEMINI_API_KEY", "").strip()
+
+
+def _parse_json_response(text: str) -> Optional[Dict[str, Any]]:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        # Thử trích xuất khối JSON ngoài cùng nếu model chèn text thừa
+        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if match:
+            return json.loads(match.group(0))
+        raise
 
 
 def _call_gemini_json(system_prompt: str, user_prompt: str, api_key: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -92,31 +122,37 @@ def _call_gemini_json(system_prompt: str, user_prompt: str, api_key: Optional[st
         },
     }
 
+    base_url = (os.getenv("GEMINI_API_BASE_URL") or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+    session = _get_http_session()
     last_error = None
+
     for model_name in GEMINI_MODELS:
-        base_url = (os.getenv("GEMINI_API_BASE_URL") or "https://generativelanguage.googleapis.com").strip().rstrip("/")
         url = f"{base_url}/v1beta/models/{model_name}:generateContent?key={key}"
-        try:
-            resp = requests.post(url, json=payload, timeout=45)
-            if resp.status_code != 200:
-                last_error = f"{model_name}: HTTP {resp.status_code} - {resp.text[:200]}"
-                logger.warning(last_error)
-                continue
-            data = resp.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                last_error = f"{model_name}: no candidates"
-                continue
-            parts = candidates[0].get("content", {}).get("parts", [])
-            text = "".join(p.get("text", "") for p in parts).strip()
-            if not text:
-                last_error = f"{model_name}: empty response"
-                continue
-            return json.loads(text)
-        except Exception as e:
-            last_error = f"{model_name}: {e}"
-            logger.warning(f"[BTVN Gemini] {last_error}")
-            continue
+        for attempt in range(2):
+            try:
+                resp = session.post(url, json=payload, timeout=45)
+                if resp.status_code in (429, 503) and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                if resp.status_code != 200:
+                    last_error = f"{model_name}: HTTP {resp.status_code} - {resp.text[:200]}"
+                    logger.warning(last_error)
+                    break
+                data = resp.json()
+                candidates = data.get("candidates") or []
+                if not candidates:
+                    last_error = f"{model_name}: no candidates"
+                    break
+                parts = candidates[0].get("content", {}).get("parts", [])
+                text = "".join(p.get("text", "") for p in parts).strip()
+                if not text:
+                    last_error = f"{model_name}: empty response"
+                    break
+                return _parse_json_response(text)
+            except Exception as e:
+                last_error = f"{model_name}: {e}"
+                logger.warning(f"[BTVN Gemini] {last_error}")
+                break
 
     logger.error(f"[BTVN Gemini] All models failed: {last_error}")
     return None
@@ -168,31 +204,39 @@ Học viên có thể đặt tên bước khác đáp án một chút, hoặc go
 7. Trong Feedback, tuyệt đối KHÔNG ĐƯỢC dùng từ "code", hãy thay bằng "bài làm" (ví dụ: "bài làm của chị").
 8. TRẢ LỜI CỰC KỲ NGẮN GỌN.
 9. ĐẶC BIỆT QUAN TRỌNG: CHỈ QUAN TÂM ĐẾN KẾT QUẢ ĐẦU RA (FINAL RESULT). NẾU HỌC VIÊN CÓ CÁCH LÀM KHÁC NHƯNG KẾT QUẢ CUỐI CÙNG VẪN ĐÚNG THÌ PHẢI CHẤM LÀ "Đúng hoàn toàn".
+10. Giữ nguyên chính xác "table_name" như đầu vào. Nếu "status" là "Đúng hoàn toàn", feedback chỉ ghi: "- Bài làm đã thực hiện chính xác các bước."
 
 Hãy trả về duy nhất một JSON Object chứa mảng "results" với cấu trúc sau:
 {
   "results": [
     {
       "table_name": "Tên bảng",
-      "status": "...",
+      "status": "Đúng hoàn toàn | Đúng hoàn toàn (Lệch cực nhỏ) | Sai logic/Sai steps",
       "feedback": "..."
     }
   ]
 }
 """
-    tables_text = ""
-    for i, t in enumerate(tables, 1):
-        tables_text += f"\n--- BẢNG {i}: {t['table_name']} ---\n"
-        if t.get("expected_code"):
-            tables_text += f"=== CODE ĐÁP ÁN CHUẨN ===\n{t['expected_code']}\n"
-        else:
-            tables_text += "=== CODE ĐÁP ÁN CHUẨN ===\n(Không có đáp án, hãy tự đánh giá logic)\n"
-        tables_text += f"=== CODE CỦA HỌC VIÊN ===\n{t['student_code']}\n"
+    all_results: List[dict] = []
+    any_succeeded = False
 
-    res_json = _call_gemini_json(batch_prompt, tables_text, api_key=key)
-    if res_json and isinstance(res_json.get("results"), list):
-        return res_json["results"]
-    return None
+    for start in range(0, len(tables), BATCH_CHUNK_SIZE):
+        chunk = tables[start : start + BATCH_CHUNK_SIZE]
+        tables_text = ""
+        for i, t in enumerate(chunk, 1):
+            tables_text += f"\n--- BẢNG {i}: {t['table_name']} ---\n"
+            if t.get("expected_code"):
+                tables_text += f"=== CODE ĐÁP ÁN CHUẨN ===\n{t['expected_code']}\n"
+            else:
+                tables_text += "=== CODE ĐÁP ÁN CHUẨN ===\n(Không có đáp án, hãy tự đánh giá logic)\n"
+            tables_text += f"=== CODE CỦA HỌC VIÊN ===\n{t['student_code']}\n"
+
+        res_json = _call_gemini_json(batch_prompt, tables_text, api_key=key)
+        if res_json and isinstance(res_json.get("results"), list):
+            any_succeeded = True
+            all_results.extend(res_json["results"])
+
+    return all_results if any_succeeded else None
 
 
 def match_tables_with_ai(student_queries: dict, answer_queries: dict, api_key: Optional[str] = None) -> dict:
