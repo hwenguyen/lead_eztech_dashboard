@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
 
 interface StatsPieChartProps {
@@ -52,16 +52,14 @@ const BreakdownList = ({ breakdown, unit }: { breakdown: Record<string, number>;
     .filter(([, v]) => v > 0)
     .sort((a, b) => b[1] - a[1]);
   if (entries.length === 0) return null;
-  const visible = entries.slice(0, 10);
-  const restCount = entries.length - visible.length;
 
   return (
     <div className="mt-2 pt-2 border-t border-slate-200/70 space-y-1">
       <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-        Chi tiết từng Tag trong nhóm
+        Chi tiết từng Tag trong nhóm ({entries.length})
       </div>
-      <div className="space-y-0.5 max-h-[170px] overflow-y-auto pr-0.5">
-        {visible.map(([tagName, cnt]) => (
+      <div className="space-y-0.5 max-h-[200px] overflow-y-auto pr-1 custom-scrollbar">
+        {entries.map(([tagName, cnt]) => (
           <div key={tagName} className="flex items-center justify-between gap-3 text-[11px]">
             <span className="text-slate-600 truncate">{tagName}</span>
             <span className="font-mono font-semibold text-navy shrink-0 tabular-nums">
@@ -70,11 +68,6 @@ const BreakdownList = ({ breakdown, unit }: { breakdown: Record<string, number>;
             </span>
           </div>
         ))}
-        {restCount > 0 && (
-          <div className="text-[10px] text-slate-400 italic pt-0.5">
-            +{restCount} tag khác...
-          </div>
-        )}
       </div>
     </div>
   );
@@ -141,6 +134,22 @@ export const StatsPieChart = React.memo(function StatsPieChart({
     top: number;
     left: number;
   } | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const cancelClosePopup = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const scheduleClosePopup = () => {
+    cancelClosePopup();
+    closeTimerRef.current = window.setTimeout(() => {
+      setHoveredLegend(null);
+      closeTimerRef.current = null;
+    }, 180);
+  };
   const { data, total } = useMemo(() => {
     if (!stats) return { data: [], total: 0 };
     const entries = Object.entries(stats)
@@ -240,6 +249,7 @@ export const StatsPieChart = React.memo(function StatsPieChart({
                   onClick={() => handleToggle(item.name)}
                   onMouseEnter={(e) => {
                     if (!hasBreakdown) return;
+                    cancelClosePopup();
                     const rect = e.currentTarget.getBoundingClientRect();
                     const left = Math.min(Math.max(12, rect.left), window.innerWidth - 280);
                     setHoveredLegend({
@@ -251,7 +261,7 @@ export const StatsPieChart = React.memo(function StatsPieChart({
                     });
                   }}
                   onMouseLeave={() => {
-                    if (hasBreakdown) setHoveredLegend(null);
+                    if (hasBreakdown) scheduleClosePopup();
                   }}
                   disabled={!onSelectKey}
                   aria-pressed={onSelectKey ? isSelected : undefined}
@@ -267,11 +277,6 @@ export const StatsPieChart = React.memo(function StatsPieChart({
                       style={{ backgroundColor: item.color }}
                     />
                     <span className={`truncate ${isSelected ? 'text-navy font-semibold' : ''}`}>{item.name}</span>
-                    {hasBreakdown && (
-                      <span className="text-[10px] px-1 py-0.2 rounded bg-amber-50 text-amber-700 border border-amber-200/80 shrink-0 font-medium">
-                        chi tiết
-                      </span>
-                    )}
                   </span>
                   <span className="font-mono font-semibold text-navy shrink-0 tabular-nums">
                     {item.value.toLocaleString()}
@@ -286,26 +291,34 @@ export const StatsPieChart = React.memo(function StatsPieChart({
 
           {hoveredLegend && breakdownMap?.[hoveredLegend.name] && (
             <div
-              className="fixed z-50 pointer-events-none backdrop-blur-md border rounded-xl shadow-card-hover px-3 py-2.5 text-xs min-w-[210px] max-w-[270px]"
+              onMouseEnter={cancelClosePopup}
+              onMouseLeave={scheduleClosePopup}
+              className="fixed z-50 pb-2"
               style={{
-                top: hoveredLegend.top - 8,
+                top: hoveredLegend.top,
                 left: hoveredLegend.left,
                 transform: 'translateY(-100%)',
-                backgroundColor: 'var(--ez-tooltip-bg)',
-                borderColor: 'var(--ez-tooltip-border)',
-                color: 'var(--ez-text)',
               }}
             >
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="flex items-center gap-1.5 font-semibold text-navy truncate">
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: hoveredLegend.color }} />
-                  <span className="truncate">{hoveredLegend.name}</span>
-                </span>
-                <span className="font-mono font-bold text-navy shrink-0 tabular-nums">
-                  {hoveredLegend.value.toLocaleString()} {unit}
-                </span>
+              <div
+                className="backdrop-blur-md border rounded-xl shadow-card-hover px-3 py-2.5 text-xs min-w-[220px] max-w-[280px]"
+                style={{
+                  backgroundColor: 'var(--ez-tooltip-bg)',
+                  borderColor: 'var(--ez-tooltip-border)',
+                  color: 'var(--ez-text)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="flex items-center gap-1.5 font-semibold text-navy truncate">
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: hoveredLegend.color }} />
+                    <span className="truncate">{hoveredLegend.name}</span>
+                  </span>
+                  <span className="font-mono font-bold text-navy shrink-0 tabular-nums">
+                    {hoveredLegend.value.toLocaleString()} {unit}
+                  </span>
+                </div>
+                <BreakdownList breakdown={breakdownMap[hoveredLegend.name]!} unit={unit} />
               </div>
-              <BreakdownList breakdown={breakdownMap[hoveredLegend.name]!} unit={unit} />
             </div>
           )}
         </>
