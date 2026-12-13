@@ -247,6 +247,9 @@ class BroadcastPreviewRequest(BaseModel):
     tags: Optional[List[str]] = None
     time_filter: Optional[str] = "all"  # 'all', '1', '3', '7', '30', 'remind_1_3', 'remind_4_7', 'remind_over_7'
     days_ago: Optional[int] = None      # Tương thích ngược
+    date_field: Optional[str] = "last_contact"  # 'last_contact' | 'first_contact'
+    date_from: Optional[str] = None     # YYYY-MM-DD
+    date_to: Optional[str] = None       # YYYY-MM-DD
     phone_filter: Optional[str] = "all"  # 'all', 'has_phone', 'no_phone'
     limit: int = 50
     template: str = "{Chào|Xin chào|Dạ chào} {gender_title} {name}, bên em gửi {gender_title_lower} thông tin ưu đãi mới nhất ạ!"
@@ -445,6 +448,9 @@ class BroadcastStartRequest(BaseModel):
     tags: Optional[List[str]] = None
     time_filter: Optional[str] = "all"
     days_ago: Optional[int] = None
+    date_field: Optional[str] = "last_contact"
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
     phone_filter: Optional[str] = "all"
     limit: int = 50
     delay: float = 1.5
@@ -539,6 +545,9 @@ def _filter_broadcast_candidates(
     tags: Optional[List[str]] = None,
     time_filter: Optional[str] = "all",
     days_ago: Optional[int] = None,
+    date_field: Optional[str] = "last_contact",
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     phone_filter: Optional[str] = "all",
     exclude_already_sent: bool = True,
     exclude_students: bool = True,
@@ -675,10 +684,29 @@ def _filter_broadcast_candidates(
     gender_clean = (gender or "all").strip().lower()
     phone_clean = (phone_filter or "all").strip().lower()
 
-    # Xác định bộ lọc thời gian (ưu tiên time_filter, fallback sang days_ago nếu truyền số)
+    # Xác định bộ lọc thời gian (ưu tiên khoảng ngày date_from/date_to, giữ tương thích time_filter/days_ago)
     tf = (time_filter or "").strip().lower()
     if (not tf or tf == "all") and days_ago is not None and days_ago > 0:
         tf = str(days_ago)
+
+    df_mode = (date_field or "last_contact").strip().lower()
+    if df_mode not in ("last_contact", "first_contact"):
+        df_mode = "last_contact"
+
+    date_start_dt: Optional[datetime] = None
+    date_end_dt: Optional[datetime] = None
+    if date_from and str(date_from).strip():
+        try:
+            date_start_dt = datetime.strptime(str(date_from).strip()[:10], "%Y-%m-%d")
+        except ValueError:
+            pass
+    if date_to and str(date_to).strip():
+        try:
+            date_end_dt = datetime.strptime(str(date_to).strip()[:10], "%Y-%m-%d").replace(
+                hour=23, minute=59, second=59, microsecond=999999
+            )
+        except ValueError:
+            pass
 
     search_norm = normalize_nfc(name_filter) if (name_filter and name_filter.strip()) else None
     search_no_accents = strip_accents(name_filter) if search_norm else None
@@ -776,7 +804,7 @@ def _filter_broadcast_candidates(
         elif phone_clean == "no_phone" and has_phone_val:
             continue
 
-        # 2.5. Lọc theo Thời gian tương tác gần nhất (Time Filter)
+        # 2.5. Lọc theo Thời gian (Khoảng ngày Từ - Đến theo Contact cuối / Contact đầu tiên, hoặc time_filter cũ)
         last_dt = r.contacted_at or r.first_created_at or now_vn
         if hasattr(last_dt, "tzinfo") and last_dt.tzinfo is not None:
             last_dt = last_dt.astimezone(VN_TZ).replace(tzinfo=None)
@@ -784,6 +812,17 @@ def _filter_broadcast_candidates(
         diff_sec = max(0.0, (now_vn - last_dt).total_seconds())
         days_float = round(diff_sec / 86400.0, 1)
         days_int = int(diff_sec // 86400.0)
+
+        if date_start_dt is not None or date_end_dt is not None:
+            filter_dt = r.first_created_at if df_mode == "first_contact" else (r.contacted_at or r.first_created_at)
+            if filter_dt is None:
+                continue
+            if hasattr(filter_dt, "tzinfo") and filter_dt.tzinfo is not None:
+                filter_dt = filter_dt.astimezone(VN_TZ).replace(tzinfo=None)
+            if date_start_dt is not None and filter_dt < date_start_dt:
+                continue
+            if date_end_dt is not None and filter_dt > date_end_dt:
+                continue
 
         if tf and tf != "all":
             if tf in ("today", "0"):
@@ -923,6 +962,9 @@ def _run_broadcast_worker(task_id: str, req_data: Dict[str, Any]):
             tags=req_data.get("tags"),
             time_filter=req_data.get("time_filter"),
             days_ago=req_data.get("days_ago"),
+            date_field=req_data.get("date_field"),
+            date_from=req_data.get("date_from"),
+            date_to=req_data.get("date_to"),
             phone_filter=req_data.get("phone_filter"),
             exclude_already_sent=exclude_already_sent,
             exclude_students=bool(req_data.get("exclude_students", True)),
@@ -1472,6 +1514,9 @@ def preview_broadcast(req: BroadcastPreviewRequest, db: Session = Depends(get_db
         tags=req.tags,
         time_filter=req.time_filter,
         days_ago=req.days_ago,
+        date_field=req.date_field,
+        date_from=req.date_from,
+        date_to=req.date_to,
         phone_filter=req.phone_filter,
         exclude_already_sent=req.exclude_already_sent,
         exclude_students=req.exclude_students,

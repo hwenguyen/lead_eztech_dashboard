@@ -124,7 +124,9 @@ export const BulkMessengerDashboard: React.FC = () => {
   const [tagSearchQuery, setTagSearchQuery] = useState<string>('');
   const tagDropdownRef = useRef<HTMLDivElement>(null);
   const [excludeStudents, setExcludeStudents] = useState<boolean>(true);
-  const [timeFilter, setTimeFilter] = useState<string>('all'); // Default 'all' so filters don't hide existing leads
+  const [dateField, setDateField] = useState<'last_contact' | 'first_contact'>('last_contact');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
   const [phoneFilter, setPhoneFilter] = useState<string>('all');
   const [limit, setLimit] = useState<number>(50);
   const [delay, setDelay] = useState<number>(1.5);
@@ -343,7 +345,9 @@ export const BulkMessengerDashboard: React.FC = () => {
     employee,
     gender,
     selectedTags,
-    timeFilter,
+    dateField,
+    dateFrom,
+    dateTo,
     phoneFilter,
     limit,
     excludeAlreadySent,
@@ -703,7 +707,10 @@ export const BulkMessengerDashboard: React.FC = () => {
         gender: gender,
         tag: selectedTags.length === 1 ? selectedTags[0] : (selectedTags.length > 1 ? selectedTags.join(',') : 'all'),
         tags: selectedTags,
-        time_filter: timeFilter,
+        time_filter: 'all',
+        date_field: dateField,
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
         phone_filter: phoneFilter,
         limit: limit,
         template: template,
@@ -859,7 +866,10 @@ export const BulkMessengerDashboard: React.FC = () => {
         gender: gender,
         tag: selectedTags.length === 1 ? selectedTags[0] : (selectedTags.length > 1 ? selectedTags.join(',') : 'all'),
         tags: selectedTags,
-        time_filter: timeFilter,
+        time_filter: 'all',
+        date_field: dateField,
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
         phone_filter: phoneFilter,
         limit: targetConvIds ? targetConvIds.length : limit,
         delay: safeDelay,
@@ -1510,31 +1520,72 @@ export const BulkMessengerDashboard: React.FC = () => {
                     )}
                   </div>
 
-                  {/* 5. Thời gian tương tác gần nhất */}
+                  {/* 5. Bộ lọc thời gian Từ - Đến theo Contact cuối / Contact đầu tiên */}
                   <div>
-                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                      Thời gian tương tác cuối
-                    </label>
-                    <select
-                      value={timeFilter}
-                      onChange={(e) => setTimeFilter(e.target.value)}
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-lg text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none transition-all"
-                    >
-                      <option value="all">Tất cả thời gian (Mặc định - Lấy đầy đủ nhất)</option>
-                      <optgroup label="Khách cần chăm sóc lại (Theo mốc Remind)">
-                        <option value="remind_1_3">1 – 3 ngày chưa tương tác lại (Remind)</option>
-                        <option value="remind_4_7">4 – 7 ngày chưa tương tác lại (Remind)</option>
-                        <option value="remind_over_7">Trên 7 ngày chưa tương tác lại (Remind - Khách cũ)</option>
-                      </optgroup>
-                      <optgroup label="Khách mới tương tác gần đây">
-                        <option value="today">Hôm nay (Vừa tương tác trong ngày)</option>
-                        <option value="1">Trong 24 giờ qua (An toàn 24h Facebook)</option>
-                        <option value="3">Trong 3 ngày qua</option>
-                        <option value="7">Trong 7 ngày qua</option>
-                        <option value="30">Trong 30 ngày qua</option>
-                        <option value="60">Trong 60 ngày qua</option>
-                      </optgroup>
-                    </select>
+                    <div className="flex items-center justify-between gap-1.5 mb-1">
+                      <label htmlFor="broadcast-date-from" className="text-xs font-semibold text-gray-700">
+                        Lọc thời gian
+                      </label>
+                      <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex rounded-md bg-gray-100 p-0.5 border border-gray-200">
+                          <button
+                            type="button"
+                            onClick={() => setDateField('last_contact')}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors ${
+                              dateField === 'last_contact'
+                                ? 'bg-white text-indigo-700 shadow-xs'
+                                : 'text-gray-600 hover:text-gray-900'
+                            }`}
+                          >
+                            Contact cuối
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDateField('first_contact')}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors ${
+                              dateField === 'first_contact'
+                                ? 'bg-white text-indigo-700 shadow-xs'
+                                : 'text-gray-600 hover:text-gray-900'
+                            }`}
+                          >
+                            Contact đầu
+                          </button>
+                        </div>
+                        {(dateFrom || dateTo) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDateFrom('');
+                              setDateTo('');
+                            }}
+                            className="text-[10px] font-semibold text-rose-600 hover:underline px-1"
+                            title="Xóa lọc ngày"
+                          >
+                            Xóa
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        id="broadcast-date-from"
+                        type="date"
+                        aria-label="Từ ngày"
+                        value={dateFrom}
+                        max={dateTo || undefined}
+                        onChange={(e) => setDateFrom(e.target.value)}
+                        className="w-full px-2 py-2 bg-gray-50 border border-gray-300 rounded-lg text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none transition-all tabular-nums"
+                      />
+                      <input
+                        id="broadcast-date-to"
+                        type="date"
+                        aria-label="Đến ngày"
+                        value={dateTo}
+                        min={dateFrom || undefined}
+                        onChange={(e) => setDateTo(e.target.value)}
+                        className="w-full px-2 py-2 bg-gray-50 border border-gray-300 rounded-lg text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none transition-all tabular-nums"
+                      />
+                    </div>
                   </div>
 
                   {/* 6. Lọc Số điện thoại */}
