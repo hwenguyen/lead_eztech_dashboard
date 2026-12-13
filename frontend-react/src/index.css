@@ -1217,3 +1217,29 @@ html .hover\:text-purple-800:hover {
     transform: none !important;
   }
 }
+
+/* Native <progress> custom styling (separate browser pseudo-elements per spec) */
+progress.ez-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  border-radius: 9999px;
+  background: var(--ez-muted);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+progress.ez-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.ez-progress::-webkit-progress-value {
+  background: var(--ez-progress-fill, var(--ez-accent));
+  border-radius: 9999px;
+  transition: inline-size 0.3s ease;
+}
+
+progress.ez-progress::-moz-progress-bar {
+  background: var(--ez-progress-fill, var(--ez-accent));
+  border-radius: 9999px;
+  transition: inline-size 0.3s ease;
+}

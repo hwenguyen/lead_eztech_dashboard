@@ -268,3 +268,250 @@ Ví dụ: {{"Du_lieu_ban_hang": "FactSales", "Bang_Khach_Hang": "DimCustomer"}}
         api_key=key,
     )
     return res if isinstance(res, dict) else {}
+
+
+def identify_btck_assignment_with_ai(
+    student_profile: dict,
+    candidates: List[dict],
+    api_key: Optional[str] = None,
+) -> Optional[dict]:
+    """Nhờ Gemini AI xác định bài BTCK học viên thuộc đề nào trong danh sách ứng viên rút gọn."""
+    if not student_profile or not candidates:
+        return None
+    key = _resolve_api_key(api_key)
+    if not key:
+        return None
+
+    system_prompt = """
+Bạn là trợ giảng chuyên môn Power Query / Power BI.
+Nhiệm vụ của bạn là đối chiếu bài tập cuối khóa (BTCK) của học viên với danh sách các đề đáp án ứng viên để xác định học viên đang làm đề nào.
+Dựa vào: tên bảng, danh sách cột dữ liệu, dấu hiệu nguồn dữ liệu và nội dung bước biến đổi Power Query.
+Chỉ chọn một `matched_id` nếu thực sự cùng bài toán/bộ dữ liệu; nếu không khớp với đề nào trong danh sách thì trả về `matched_id: null`.
+
+Trả về DUY NHẤT JSON hợp lệ:
+{
+  "matched_id": 123,
+  "confidence": 85,
+  "reason": "1 câu tiếng Việt cực ngắn giải thích lý do khớp (VD: Khớp các bảng FactSales, DimCustomer và nhóm cột doanh thu bán lẻ)."
+}
+"""
+    user_prompt = (
+        "=== BÀI LÀM HỌC VIÊN ===\n"
+        + json.dumps(student_profile, ensure_ascii=False, indent=2)
+        + "\n\n=== DANH SÁCH ĐỀ ĐÁP ÁN BTCK ỨNG VIÊN ===\n"
+        + json.dumps(candidates, ensure_ascii=False, indent=2)
+    )
+    res = _call_gemini_json(system_prompt, user_prompt, api_key=key)
+    return res if isinstance(res, dict) else None
+
+
+def build_deterministic_btck_review(
+    course: str,
+    table_comparisons: List[dict],
+    missing_tables: List[str],
+    extra_tables: List[str],
+    relationship_check: Optional[dict] = None,
+) -> dict:
+    """Sinh nhận xét BTCK chuẩn xác dựa trên đối chiếu cấu trúc bảng & M Code (dùng cho fast-path 100% hoặc fallback không có AI)."""
+    table_reviews: List[dict] = []
+    issue_bullets: List[str] = []
+
+    if missing_tables:
+        issue_bullets.append(f"- Đang thiếu {len(missing_tables)} bảng cần có: {', '.join(missing_tables[:6])}.")
+    if extra_tables:
+        issue_bullets.append(f"- Có {len(extra_tables)} bảng phát sinh chưa khớp cấu trúc chuẩn: {', '.join(extra_tables[:6])}.")
+    if relationship_check and not relationship_check.get("is_match"):
+        for iss in relationship_check.get("issues") or []:
+            issue_bullets.append(f"- Mô hình dữ liệu (Relationship): {iss}.")
+
+    has_major_error = bool(missing_tables) or bool(relationship_check and not relationship_check.get("is_match"))
+    has_minor_diff = bool(extra_tables)
+
+    for tc in table_comparisons:
+        t_name = tc["table_name"]
+        a_name = tc["answer_table_name"]
+        s_chk = tc["structure_check"]
+        m_chk = tc["mcode_check"]
+        s_pct = int(tc["structure_similarity_pct"])
+        m_pct = int(tc["mcode_similarity_pct"])
+
+        struct_comment = s_chk.get("summary") or f"Cấu trúc bảng tương đồng {s_pct}%."
+        mcode_comment = m_chk.get("summary") or f"Các bước Power Query tương đồng {m_pct}%."
+
+        t_lines: List[str] = []
+        if s_name_diff := (t_name.strip().lower() != a_name.strip().lower()):
+            t_lines.append(f"- Chị nhớ đặt lại tên bảng thành '{a_name}' cho đúng chuẩn nhé.")
+        if s_chk.get("missing_cols"):
+            t_lines.append(f"- Cấu trúc bảng đang thiếu cột: {', '.join(s_chk['missing_cols'][:5])}.")
+        if s_chk.get("extra_cols"):
+            t_lines.append(f"- Cấu trúc bảng có dư cột: {', '.join(s_chk['extra_cols'][:5])}.")
+        if s_chk.get("dtype_mismatches"):
+            t_lines.append(f"- Cần chỉnh lại kiểu dữ liệu ở cột: {', '.join(s_chk['dtype_mismatches'][:4])}.")
+        if s_chk.get("student_rows") is not None and s_chk.get("answer_rows") is not None and s_chk["student_rows"] != s_chk["answer_rows"]:
+            t_lines.append(
+                f"- Số dòng dữ liệu đang lệch ({s_chk['student_rows']:,} dòng thay vì {s_chk['answer_rows']:,} dòng), chị kiểm tra lại bước lọc hoặc gộp bảng nhé."
+            )
+        if not m_chk.get("is_identical"):
+            if m_chk.get("missing_functions"):
+                t_lines.append(
+                    f"- Phần xử lý Power Query đang thiếu thao tác liên quan đến: {', '.join(m_chk['missing_functions'][:4])}."
+                )
+            elif m_chk.get("missing_steps"):
+                t_lines.append(f"- Phần xử lý Power Query đang thiếu hoặc khác ở bước: {', '.join(m_chk['missing_steps'][:3])}.")
+            elif m_pct < 85:
+                t_lines.append("- Các bước xử lý Power Query đang khác hướng xử lý chính, chị rà soát lại logic biến đổi dữ liệu nhé.")
+
+        if s_chk.get("is_exact_match") and m_chk.get("is_identical") and not s_name_diff:
+            t_status = "Đúng hoàn toàn"
+            t_feedback = "- Cấu trúc bảng và các bước xử lý Power Query đã chính xác."
+        elif s_pct >= 85 and m_pct >= 80 and not s_chk.get("missing_cols"):
+            t_status = "Đúng hoàn toàn (Lệch cực nhỏ)"
+            has_minor_diff = True
+            t_feedback = "\n".join(t_lines) if t_lines else "- Cấu trúc bảng và bước xử lý Power Query cơ bản đã chuẩn, chỉ có khác biệt nhỏ."
+        else:
+            t_status = "Sai logic/Sai steps"
+            has_major_error = True
+            t_feedback = "\n".join(t_lines) if t_lines else "- Cấu trúc bảng hoặc các bước xử lý Power Query đang có sai lệch cần kiểm tra lại."
+            issue_bullets.append(f"[ Bảng '{t_name}' ]:\n{t_feedback}")
+
+        table_reviews.append(
+            {
+                "table_name": t_name,
+                "status": t_status,
+                "structure_comment": struct_comment,
+                "mcode_comment": mcode_comment,
+                "feedback": t_feedback,
+            }
+        )
+
+    if not has_major_error and not has_minor_diff:
+        overall_status = "Đúng hoàn toàn"
+        overall_feedback = (
+            f"Em chào chị, em đã xem bài tập cuối khóa lớp {course} của mình, em gửi lại chị nhận xét nhé ạ:\n\n"
+            "- Cấu trúc các bảng (số lượng bảng, tên cột, kiểu dữ liệu) và các bước xử lý Power Query trong bài làm của chị đều đã chính xác và đầy đủ.\n\n"
+            "Chúc mừng chị đã hoàn thành rất tốt bài tập cuối khóa nhé ạ!"
+        )
+    elif not has_major_error:
+        overall_status = "Đạt (Lệch nhẹ)"
+        minor_notes = "\n".join(
+            f"[ Bảng '{r['table_name']}' ]:\n{r['feedback']}"
+            for r in table_reviews
+            if r["status"] != "Đúng hoàn toàn"
+        )
+        combined = "\n\n".join(p for p in ["\n".join(issue_bullets), minor_notes] if p.strip())
+        overall_feedback = (
+            f"Em chào chị, em đã xem bài tập cuối khóa lớp {course} của mình, em gửi lại chị nhận xét nhé ạ:\n\n"
+            f"{combined or '- Bài làm cơ bản đã hoàn thiện tốt, chỉ còn một vài chi tiết nhỏ cần chỉnh chu thêm.'}\n\n"
+            "Chị điều chỉnh nhẹ các điểm trên để bài làm hoàn thiện hơn nhé ạ!"
+        )
+    else:
+        overall_status = "Chưa đạt / Có lỗi sai"
+        combined = "\n\n".join(issue_bullets) if issue_bullets else "- Bài làm còn một số sai lệch ở cấu trúc bảng và bước xử lý Power Query."
+        overall_feedback = (
+            f"Em chào chị, em đã xem bài tập cuối khóa lớp {course} của mình, em gửi lại chị nhận xét chi tiết nhé ạ:\n\n"
+            f"{combined}\n\n"
+            "Chị xem lại các điểm trên và hoàn thiện bổ sung, nếu có vướng mắc chị nhắn lên nhóm hỗ trợ để em đồng hành cùng chị nhé ạ."
+        )
+
+    return {
+        "overall_status": overall_status,
+        "overall_feedback": overall_feedback,
+        "table_reviews": table_reviews,
+    }
+
+
+def grade_btck_submission_with_ai(
+    course: str,
+    assignment_name: str,
+    table_comparisons: List[dict],
+    missing_tables: List[str],
+    extra_tables: List[str],
+    relationship_check: Optional[dict] = None,
+    api_key: Optional[str] = None,
+) -> Optional[dict]:
+    """Chấm và nhận xét bài tập cuối khóa (BTCK) bằng Gemini AI dựa trên cấu trúc bảng & Power Query M Code."""
+    if not table_comparisons and not missing_tables:
+        return None
+    key = _resolve_api_key(api_key)
+    if not key:
+        return None
+
+    system_prompt = f"""
+Bạn là trợ giảng chuyên môn môn {course} (Data Analytics) tại EzTech.
+Nhiệm vụ của bạn là chấm Bài Tập Cuối Khóa (BTCK) của học viên dựa trên dữ liệu đối chiếu:
+1) CẤU TRÚC BẢNG: số lượng bảng, tên cột, cột thiếu/dư, kiểu dữ liệu, số dòng (nếu có), và Measure DAX / Relationship (nếu là lớp Power BI).
+2) POWER QUERY M CODE: logic biến đổi dữ liệu giữa bài học viên và bảng chuẩn.
+
+QUY TẮC BẮT BUỘC:
+1. BỎ QUA đường dẫn file cá nhân trong bước Source, tên bước (Step Name), bước Changed Type dư thừa, tham số Parameter và thứ tự cột miễn là cấu trúc đầu ra và logic tính toán đúng.
+2. Nếu học viên làm khác cách nhưng kết quả cấu trúc bảng và logic đầu ra vẫn đúng bản chất -> chấm "Đúng hoàn toàn" (hoặc "Đúng hoàn toàn (Lệch cực nhỏ)").
+3. Trong phần nhận xét gửi học viên (`overall_feedback`, `structure_comment`, `mcode_comment`, `feedback`):
+   - Xưng "em", gọi học viên là "chị".
+   - TUYỆT ĐỐI KHÔNG dùng từ "code", hãy thay bằng "bài làm" hoặc "bước xử lý Power Query".
+   - TUYỆT ĐỐI KHÔNG nhắc các cụm từ "so với đáp án", "khác đáp án", "file mẫu", "code mẫu". Hãy nhận xét trực tiếp vào bài làm học viên.
+   - Nhận xét ngắn gọn, rõ ý theo 2 khía cạnh: cấu trúc bảng và các bước xử lý Power Query.
+4. Giữ nguyên chính xác `table_name` như đầu vào cho từng phần tử trong `table_reviews`.
+5. KHÔNG dùng raw newline bên trong chuỗi JSON, hãy dùng `\\n`.
+
+Trả về DUY NHẤT một JSON Object hợp lệ theo cấu trúc:
+{{
+  "overall_status": "Đúng hoàn toàn | Đạt (Lệch nhẹ) | Chưa đạt / Có lỗi sai",
+  "overall_feedback": "Em chào chị, em đã xem bài tập cuối khóa lớp {course} của mình, em gửi lại chị nhận xét nhé ạ:\\n\\n...",
+  "table_reviews": [
+    {{
+      "table_name": "Tên bảng học viên",
+      "status": "Đúng hoàn toàn | Đúng hoàn toàn (Lệch cực nhỏ) | Sai logic/Sai steps",
+      "structure_comment": "1 câu cực ngắn nhận xét cấu trúc bảng",
+      "mcode_comment": "1 câu cực ngắn nhận xét các bước xử lý Power Query",
+      "feedback": "- Gạch đầu dòng nhận xét ngắn cho bảng này"
+    }}
+  ]
+}}
+"""
+
+    lines: List[str] = [
+        f"Lớp: {course}",
+        f"Bài BTCK khớp nội bộ: {assignment_name}",
+        f"Bảng đáp án bị thiếu trong bài làm: {', '.join(missing_tables) if missing_tables else 'Không có'}",
+        f"Bảng dư/chưa ghép được trong bài làm: {', '.join(extra_tables) if extra_tables else 'Không có'}",
+    ]
+    if relationship_check:
+        lines.append(f"Đối chiếu Relationship Power BI: {relationship_check.get('summary', '')}")
+
+    for idx, tc in enumerate(table_comparisons, 1):
+        s_chk = tc["structure_check"]
+        m_chk = tc["mcode_check"]
+        lines.append(f"\n=== BẢNG {idx}: Học viên='{tc['table_name']}' | Chuẩn='{tc['answer_table_name']}' ===")
+        lines.append(
+            f"[Cấu trúc bảng - Tương đồng {tc['structure_similarity_pct']}%] {s_chk.get('summary', '')}"
+        )
+        if s_chk.get("columns_answer"):
+            lines.append(f"- Cột chuẩn ({len(s_chk['columns_answer'])}): {', '.join(s_chk['columns_answer'][:30])}")
+        if s_chk.get("columns_student"):
+            lines.append(f"- Cột học viên ({len(s_chk['columns_student'])}): {', '.join(s_chk['columns_student'][:30])}")
+        if s_chk.get("missing_cols"):
+            lines.append(f"- Thiếu cột: {', '.join(s_chk['missing_cols'][:15])}")
+        if s_chk.get("extra_cols"):
+            lines.append(f"- Dư cột: {', '.join(s_chk['extra_cols'][:15])}")
+        if s_chk.get("dtype_mismatches"):
+            lines.append(f"- Lệch kiểu dữ liệu: {', '.join(s_chk['dtype_mismatches'][:10])}")
+        if s_chk.get("schema_check") and not s_chk["schema_check"].get("is_match"):
+            lines.append(f"- Schema/DAX Power BI: {s_chk['schema_check'].get('summary', '')}")
+
+        lines.append(
+            f"[Power Query M Code - Tương đồng {tc['mcode_similarity_pct']}%] {m_chk.get('summary', '')}"
+        )
+        # Chỉ gửi đầy đủ M Code khi có sai khác hoặc tổng số bảng vừa phải để tối ưu tốc độ
+        if m_chk.get("is_identical") and len(table_comparisons) > 6:
+            lines.append("- M Code khớp 100% logic chuẩn.")
+        else:
+            exp_snippet = (tc.get("expected_code") or "")[:1800]
+            stu_snippet = (tc.get("student_code") or "")[:1800]
+            lines.append(f"--- M CODE CHUẨN ---\n{exp_snippet or '(Trống)'}")
+            lines.append(f"--- M CODE HỌC VIÊN ---\n{stu_snippet or '(Trống)'}")
+
+    user_prompt = "\n".join(lines)
+    res = _call_gemini_json(system_prompt, user_prompt, api_key=key)
+    if not isinstance(res, dict) or not res.get("overall_status"):
+        return None
+    return res

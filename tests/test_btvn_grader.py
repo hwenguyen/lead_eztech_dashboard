@@ -326,3 +326,370 @@ def test_pbit_datamodelschema_extraction():
         assert "FactOrders" in schema["tables"]
         assert len(schema["relationships"]) == 1
 
+
+def test_btck_answer_folder_extraction_skips_raw_data_and_auto_matches_students():
+    """Kiểm tra toàn bộ luồng BTCK Power Query: nạp folder gồm nhiều đề + file data thô,
+    sau đó tự động nhận diện đề học viên (dù đặt tên file/bảng khác) và đối chiếu cấu trúc bảng + M Code.
+    """
+    from backend.btvn_router import _extract_btck_answers_from_dir, _run_btck_grading_pipeline
+
+    m_retail = (
+        'section Section1;\n'
+        'shared FactSales = let\n'
+        '    Source = Excel.Workbook(File.Contents("C:\\\\Data\\\\Data_BanLe_2025.xlsx")),\n'
+        '    Nav = Source{[Item="SalesRaw", Kind="Sheet"]}[Data],\n'
+        '    Promoted = Table.PromoteHeaders(Nav, [PromoteAllScalars=true]),\n'
+        '    Typed = Table.TransformColumnTypes(Promoted, {{"MaDonHang", Int64.Type}, {"MaKhachHang", type text}, {"DoanhThu", type number}, {"NgayBan", type date}}),\n'
+        '    Filtered = Table.SelectRows(Typed, each [DoanhThu] > 0)\n'
+        'in\n'
+        '    Filtered;'
+    )
+    m_hr = (
+        'section Section1;\n'
+        'shared BangLuong = let\n'
+        '    Source = Excel.Workbook(File.Contents("C:\\\\Data\\\\Data_NhanSu.xlsx")),\n'
+        '    Nav = Source{[Item="HR_Raw", Kind="Sheet"]}[Data],\n'
+        '    Promoted = Table.PromoteHeaders(Nav, [PromoteAllScalars=true]),\n'
+        '    Typed = Table.TransformColumnTypes(Promoted, {{"MaNhanVien", type text}, {"PhongBan", type text}, {"LuongCoBan", type number}, {"PhuCap", type number}}),\n'
+        '    Added = Table.AddColumn(Typed, "TongThuNhap", each [LuongCoBan] + [PhuCap], type number)\n'
+        'in\n'
+        '    Added;'
+    )
+    m_inv = (
+        'section Section1;\n'
+        'shared TonKho = let\n'
+        '    Source = Excel.Workbook(File.Contents("C:\\\\Data\\\\Data_KhoVan.xlsx")),\n'
+        '    Nav = Source{[Item="Warehouse", Kind="Sheet"]}[Data],\n'
+        '    Promoted = Table.PromoteHeaders(Nav, [PromoteAllScalars=true]),\n'
+        '    Typed = Table.TransformColumnTypes(Promoted, {{"MaKho", type text}, {"MaVatTu", type text}, {"SoLuongTon", Int64.Type}, {"DonGiaNhap", type number}}),\n'
+        '    Grouped = Table.Group(Typed, {"MaKho"}, {{"TongTon", each List.Sum([SoLuongTon]), type number}})\n'
+        'in\n'
+        '    Grouped;'
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ans_dir = os.path.join(tmp, "btck_answers")
+        # 3 đề BTCK khác nhau
+        _write_real_xlsx_with_data_and_mcode(
+            os.path.join(ans_dir, "De01_BanLe", "DapAn_BanLe.xlsx"),
+            "FactSales",
+            [["MaDonHang", "MaKhachHang", "DoanhThu", "NgayBan"], [1, "KH01", 500000, "2025-01-10"]],
+            m_retail,
+        )
+        _write_real_xlsx_with_data_and_mcode(
+            os.path.join(ans_dir, "De02_NhanSu", "DapAn_NhanSu.xlsx"),
+            "BangLuong",
+            [["MaNhanVien", "PhongBan", "LuongCoBan", "PhuCap", "TongThuNhap"], ["NV01", "KT", 15000000, 2000000, 17000000]],
+            m_hr,
+        )
+        _write_real_xlsx_with_data_and_mcode(
+            os.path.join(ans_dir, "De03_KhoVan", "DapAn_KhoVan.xlsx"),
+            "TonKho",
+            [["MaKho", "TongTon"], ["KHO_HN", 120]],
+            m_inv,
+        )
+        # Thêm 1 file Excel dữ liệu thô KHÔNG có Power Query M Code -> phải bị bỏ qua
+        import openpyxl
+
+        raw_path = os.path.join(ans_dir, "De01_BanLe", "RawData_Thang1.xlsx")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["Col1", "Col2"])
+        ws.append([1, 2])
+        wb.save(raw_path)
+        wb.close()
+
+        extracted, skipped = _extract_btck_answers_from_dir(ans_dir, "Power Query")
+        assert len(extracted) == 3, f"Expected 3 BTCK answers, got {len(extracted)}"
+        assert len(skipped) == 1
+        assert "RawData_Thang1.xlsx" in skipped[0]["file_name"]
+
+        # Tạo answer_bank giống DB
+        answer_bank = [
+            {
+                "id": idx + 1,
+                "course": "Power Query",
+                "assignment_key": item["assignment_key"],
+                "assignment_name": item["assignment_name"],
+                "file_type": item["file_type"],
+                "queries": item["queries"],
+                "structure": item["structure"],
+            }
+            for idx, item in enumerate(extracted)
+        ]
+
+        stu_dir = os.path.join(tmp, "students")
+        # HV1: Tên file hoàn toàn không ghi tên đề, đổi tên bảng FactSales -> BanHang, làm đúng chuẩn đề Bán Lẻ
+        m_hv1 = m_retail.replace("shared FactSales =", "shared BanHang =").replace("C:\\\\Data\\\\Data_BanLe_2025.xlsx", "D:\\\\HocTap\\\\BanLe.xlsx")
+        _write_real_xlsx_with_data_and_mcode(
+            os.path.join(stu_dir, "NguyenVanA_BTCK.xlsx"),
+            "BanHang",
+            [["MaDonHang", "MaKhachHang", "DoanhThu", "NgayBan"], [1, "KH01", 500000, "2025-01-10"]],
+            m_hv1,
+        )
+
+        # HV2: Làm đề Nhân Sự nhưng thiếu cột TongThuNhap và thiếu bước Table.AddColumn
+        m_hv2 = (
+            'section Section1;\n'
+            'shared BangLuong = let\n'
+            '    Source = Excel.Workbook(File.Contents("E:\\\\MyFiles\\\\Data_NhanSu.xlsx")),\n'
+            '    Nav = Source{[Item="HR_Raw", Kind="Sheet"]}[Data],\n'
+            '    Promoted = Table.PromoteHeaders(Nav, [PromoteAllScalars=true]),\n'
+            '    Typed = Table.TransformColumnTypes(Promoted, {{"MaNhanVien", type text}, {"PhongBan", type text}, {"LuongCoBan", type number}, {"PhuCap", type number}})\n'
+            'in\n'
+            '    Typed;'
+        )
+        _write_real_xlsx_with_data_and_mcode(
+            os.path.join(stu_dir, "TranThiB_Final.xlsx"),
+            "BangLuong",
+            [["MaNhanVien", "PhongBan", "LuongCoBan", "PhuCap"], ["NV01", "KT", 15000000, 2000000]],
+            m_hv2,
+        )
+
+        # HV3: Làm 1 bài hoàn toàn không thuộc 3 đề nào
+        m_unrelated = (
+            'section Section1;\n'
+            'shared BenhAn = let\n'
+            '    Source = null,\n'
+            '    Typed = Table.TransformColumnTypes(Source, {{"MaBenhNhan", type text}, {"KhoaKham", type text}, {"VienPhi", type number}})\n'
+            'in\n'
+            '    Typed;'
+        )
+        _write_real_xlsx_with_data_and_mcode(
+            os.path.join(stu_dir, "LeVanC_La.xlsx"),
+            "BenhAn",
+            [["MaBenhNhan", "KhoaKham", "VienPhi"], ["BN01", "Noi", 300000]],
+            m_unrelated,
+        )
+
+        submissions = _run_btck_grading_pipeline(stu_dir, "Power Query", answer_bank, api_key="")
+        by_file = {s["student_file"]: s for s in submissions}
+
+        # HV1 tự động khớp Đề 01 Bán Lẻ dù tên file & tên bảng đều khác!
+        hv1 = by_file["NguyenVanA_BTCK.xlsx"]
+        assert hv1["matched_answer_name"] is not None
+        assert "BanLe" in hv1["matched_answer_name"]
+        assert hv1["avg_structure_similarity_pct"] == 100
+        assert hv1["avg_mcode_similarity_pct"] == 100
+        assert hv1["tables"][0]["table_name"] == "BanHang"
+        assert hv1["tables"][0]["answer_table_name"] == "FactSales"
+
+        # HV2 tự động khớp Đề 02 Nhân Sự và phát hiện thiếu cột TongThuNhap + thiếu Table.AddColumn
+        hv2 = by_file["TranThiB_Final.xlsx"]
+        assert hv2["matched_answer_name"] is not None
+        assert "NhanSu" in hv2["matched_answer_name"]
+        assert hv2["overall_status"] == "Chưa đạt / Có lỗi sai"
+        tbl2 = hv2["tables"][0]
+        assert "TongThuNhap" in tbl2["structure_check"]["missing_cols"]
+        assert "Table.AddColumn" in tbl2["mcode_check"]["missing_functions"]
+        assert tbl2["structure_similarity_pct"] < 100
+        assert tbl2["mcode_similarity_pct"] < 100
+
+        # HV3 báo Không khớp đề BTCK
+        hv3 = by_file["LeVanC_La.xlsx"]
+        assert hv3["matched_answer_name"] is None
+        assert hv3["overall_status"] == "Không khớp đề BTCK"
+
+
+def test_btck_power_bi_pbix_inferred_structure_and_pbit_relationships():
+    """Kiểm tra BTCK lớp Power BI: .pbix chỉ có DataMashup (suy luận cột từ M Code) và .pbit có DataModelSchema + Relationships."""
+    from backend.btvn_router import _extract_btck_answers_from_dir, _run_btck_grading_pipeline
+
+    schema_sales = {
+        "model": {
+            "tables": [
+                {
+                    "name": "FactOrders",
+                    "columns": [
+                        {"name": "OrderID", "dataType": "int64"},
+                        {"name": "CustID", "dataType": "string"},
+                        {"name": "NetAmount", "dataType": "double"},
+                    ],
+                    "measures": [{"name": "Total Revenue", "expression": "SUM(FactOrders[NetAmount])"}],
+                    "partitions": [
+                        {
+                            "source": {
+                                "type": "m",
+                                "expression": [
+                                    "let",
+                                    '    Source = Excel.Workbook(File.Contents("C:\\\\Data\\\\Orders.xlsx")),',
+                                    '    Typed = Table.TransformColumnTypes(Source, {{"OrderID", Int64.Type}, {"CustID", type text}, {"NetAmount", type number}}),',
+                                    "    Filtered = Table.SelectRows(Typed, each [NetAmount] > 0)",
+                                    "in",
+                                    "    Filtered",
+                                ],
+                            }
+                        }
+                    ],
+                },
+                {
+                    "name": "DimCustomer",
+                    "columns": [
+                        {"name": "CustID", "dataType": "string"},
+                        {"name": "CustomerName", "dataType": "string"},
+                    ],
+                    "measures": [],
+                    "partitions": [
+                        {
+                            "source": {
+                                "type": "m",
+                                "expression": [
+                                    "let",
+                                    '    Source = Excel.Workbook(File.Contents("C:\\\\Data\\\\Customers.xlsx")),',
+                                    '    Typed = Table.TransformColumnTypes(Source, {{"CustID", type text}, {"CustomerName", type text}})',
+                                    "in",
+                                    "    Typed",
+                                ],
+                            }
+                        }
+                    ],
+                },
+            ],
+            "relationships": [
+                {"fromTable": "FactOrders", "fromColumn": "CustID", "toTable": "DimCustomer", "toColumn": "CustID"}
+            ],
+        }
+    }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ans_dir = os.path.join(tmp, "pbi_ans")
+        os.makedirs(ans_dir, exist_ok=True)
+        with zipfile.ZipFile(os.path.join(ans_dir, "BTCK_PBI_Sales.pbit"), "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("DataModelSchema", json.dumps(schema_sales).encode("utf-16-le"))
+
+        # Thêm 1 đề Power BI khác (.pbix chỉ có DataMashup)
+        m_finance = (
+            'section Section1;\n'
+            'shared SoCai = let\n'
+            '    Source = null,\n'
+            '    Typed = Table.TransformColumnTypes(Source, {{"SoTaiKhoan", type text}, {"PhatSinhNo", type number}, {"PhatSinhCo", type number}})\n'
+            'in\n'
+            '    Typed;'
+        )
+        _write_fake_pbix(os.path.join(ans_dir, "BTCK_PBI_Finance.pbix"), m_finance)
+
+        extracted, _ = _extract_btck_answers_from_dir(ans_dir, "Power BI")
+        assert len(extracted) == 2
+
+        answer_bank = [
+            {
+                "id": idx + 1,
+                "course": "Power BI",
+                "assignment_key": item["assignment_key"],
+                "assignment_name": item["assignment_name"],
+                "file_type": item["file_type"],
+                "queries": item["queries"],
+                "structure": item["structure"],
+            }
+            for idx, item in enumerate(extracted)
+        ]
+
+        # Học viên nộp .pbix nén (chỉ có DataMashup) làm đề Sales nhưng thiếu bảng DimCustomer và thiếu lọc NetAmount > 0
+        stu_dir = os.path.join(tmp, "pbi_students")
+        m_stu_sales = (
+            'section Section1;\n'
+            'shared FactOrders = let\n'
+            '    Source = Excel.Workbook(File.Contents("D:\\\\Orders.xlsx")),\n'
+            '    Typed = Table.TransformColumnTypes(Source, {{"OrderID", Int64.Type}, {"CustID", type text}, {"NetAmount", type number}})\n'
+            'in\n'
+            '    Typed;'
+        )
+        _write_fake_pbix(os.path.join(stu_dir, "HV_Sales.pbix"), m_stu_sales)
+
+        subs = _run_btck_grading_pipeline(stu_dir, "Power BI", answer_bank, api_key="")
+        assert len(subs) == 1
+        sub = subs[0]
+        assert "BTCK_PBI_Sales" in (sub["matched_answer_name"] or "")
+        assert "DimCustomer" in sub["missing_tables"]
+        assert sub["tables"][0]["structure_similarity_pct"] == 100
+        assert "Table.SelectRows" in sub["tables"][0]["mcode_check"]["missing_functions"]
+        assert sub["overall_status"] == "Chưa đạt / Có lỗi sai"
+
+
+def test_btck_fastapi_endpoints_roundtrip():
+    """Kiểm tra end-to-end các handler API /api/btvn/btck/* trên SQLite in-memory."""
+    import asyncio
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from starlette.datastructures import UploadFile
+
+    from backend.btvn_router import (
+        clear_btck_answers,
+        get_btck_answers,
+        grade_btck_upload,
+        upload_btck_answers,
+    )
+    from database.db import Base
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    db = TestingSession()
+
+    m_sales = (
+        'section Section1;\n'
+        'shared FactSales = let\n'
+        '    Source = Excel.Workbook(File.Contents("C:\\\\Sales.xlsx")),\n'
+        '    Typed = Table.TransformColumnTypes(Source, {{"OrderID", Int64.Type}, {"Amount", type number}}),\n'
+        '    Filtered = Table.SelectRows(Typed, each [Amount] > 0)\n'
+        'in\n'
+        '    Filtered;'
+    )
+    m_hr = (
+        'section Section1;\n'
+        'shared DimEmp = let\n'
+        '    Source = Excel.Workbook(File.Contents("C:\\\\HR.xlsx")),\n'
+        '    Typed = Table.TransformColumnTypes(Source, {{"EmpCode", type text}, {"Salary", type number}})\n'
+        'in\n'
+        '    Typed;'
+    )
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = os.path.join(tmp, "De1_Sales.xlsx")
+            p2 = os.path.join(tmp, "De2_HR.xlsx")
+            p_stu = os.path.join(tmp, "HV_An.xlsx")
+            _write_real_xlsx_with_data_and_mcode(p1, "FactSales", [["OrderID", "Amount"], [1, 100]], m_sales)
+            _write_real_xlsx_with_data_and_mcode(p2, "DimEmp", [["EmpCode", "Salary"], ["E1", 500]], m_hr)
+            _write_real_xlsx_with_data_and_mcode(p_stu, "FactSales", [["OrderID", "Amount"], [1, 100]], m_sales)
+
+            with open(p1, "rb") as f1, open(p2, "rb") as f2:
+                up_files = [
+                    UploadFile(file=io.BytesIO(f1.read()), filename="De1_Sales.xlsx"),
+                    UploadFile(file=io.BytesIO(f2.read()), filename="De2_HR.xlsx"),
+                ]
+            up_data = asyncio.run(
+                upload_btck_answers(course="Power Query", replace_existing=True, files=up_files, db=db)
+            )
+            assert up_data["imported_count"] == 2
+            assert up_data["total_saved_in_course"] == 2
+
+            listed = get_btck_answers(course="Power Query", db=db)
+            assert len(listed) == 2
+
+            with patch("backend.btvn_router.get_gemini_api_key", return_value=""):
+                with open(p_stu, "rb") as fs:
+                    stu_upload = [UploadFile(file=io.BytesIO(fs.read()), filename="HV_An.xlsx")]
+                grade_data = asyncio.run(
+                    grade_btck_upload(course="Power Query", student_files=stu_upload, db=db)
+                )
+            assert len(grade_data["submissions"]) == 1
+            sub = grade_data["submissions"][0]
+            assert sub["matched_answer_name"] == "De1_Sales.xlsx"
+            assert sub["overall_status"] == "Đúng hoàn toàn"
+            assert sub["avg_structure_similarity_pct"] == 100
+            assert sub["avg_mcode_similarity_pct"] == 100
+
+            del_data = clear_btck_answers(course="Power Query", db=db)
+            assert del_data["deleted_count"] == 2
+            assert len(get_btck_answers(course="Power Query", db=db)) == 0
+    finally:
+        db.close()
+
+
+

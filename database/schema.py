@@ -53,6 +53,7 @@ INDEX_DDL = [
     "CREATE INDEX IF NOT EXISTS ix_work_reminders_exact ON work_reminders (status, notify_exact_time, remind_at)",
     "CREATE INDEX IF NOT EXISTS ix_daily_checklists_owner_date ON daily_checklists (owner_user_id, checklist_date)",
     "CREATE INDEX IF NOT EXISTS ix_zalo_reminder_logs_date_slot ON zalo_reminder_logs (dispatch_date, slot, user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_btck_answer_files_course ON btck_answer_files (course)",
 ]
 
 
@@ -152,6 +153,18 @@ def _add_missing_columns():
             ddl_statements.append(f"ALTER TABLE btvn_answer_files ADD COLUMN {if_not_exists}queries_json {col_type}")
         if "model_meta_json" not in existing_btvn_ans:
             ddl_statements.append(f"ALTER TABLE btvn_answer_files ADD COLUMN {if_not_exists}model_meta_json {col_type}")
+
+    if "btck_answer_files" in table_names:
+        existing_btck_ans = {col["name"] for col in inspector.get_columns("btck_answer_files")}
+        col_type = "JSONB" if engine.dialect.name == "postgresql" else "JSON"
+        if "queries_json" not in existing_btck_ans:
+            ddl_statements.append(f"ALTER TABLE btck_answer_files ADD COLUMN {if_not_exists}queries_json {col_type}")
+        if "structure_json" not in existing_btck_ans:
+            ddl_statements.append(f"ALTER TABLE btck_answer_files ADD COLUMN {if_not_exists}structure_json {col_type}")
+        if "file_type" not in existing_btck_ans:
+            ddl_statements.append(f"ALTER TABLE btck_answer_files ADD COLUMN {if_not_exists}file_type VARCHAR(32) DEFAULT '.xlsx'")
+        if "updated_at" not in existing_btck_ans:
+            ddl_statements.append(f"ALTER TABLE btck_answer_files ADD COLUMN {if_not_exists}updated_at TIMESTAMP")
 
     if "bulletin_posts" in table_names:
         existing_bp = {col["name"] for col in inspector.get_columns("bulletin_posts")}

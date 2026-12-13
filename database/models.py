@@ -283,6 +283,24 @@ class BtvnAnswerFile(Base):
     created_at = Column(DateTime, default=get_vn_now)
 
 
+class BtckAnswerFile(Base):
+    """Kho đáp án Bài Tập Cuối Khóa (BTCK) theo lớp Power Query / Power BI."""
+    __tablename__ = "btck_answer_files"
+    __table_args__ = (
+        UniqueConstraint("course", "assignment_key", name="uq_btck_answer_course_key"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    course = Column(String, nullable=False, index=True)  # "Power Query" or "Power BI"
+    assignment_key = Column(String, nullable=False)       # Đường dẫn tương đối chuẩn hóa trong folder đáp án BTCK
+    assignment_name = Column(String, nullable=False)      # Tên bài tập hiển thị
+    file_type = Column(String, nullable=False, default=".xlsx")  # .xlsx, .pbix, .pbit, .pbip
+    queries_json = Column(JSON, nullable=True)            # {table_name: m_code}
+    structure_json = Column(JSON, nullable=True)          # {tables: {name: {columns, norm_columns, column_types, row_count, source, measures}}, relationships: [...], source_hints: [...]}
+    created_at = Column(DateTime, default=get_vn_now)
+    updated_at = Column(DateTime, default=get_vn_now, onupdate=get_vn_now)
+
+
 class EztechStaff(Base):
     """Danh bạ nhân sự EzTech & ánh xạ hội thoại Zalo trên page Eztech Consultant."""
     __tablename__ = "eztech_staff"

@@ -20,6 +20,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from backend.ai_rag import get_gemini_api_key
+from backend.btck_matcher import (
+    build_btck_bundle,
+    compare_btck_submission,
+    extract_excel_table_structures,
+    extract_pbix_layout_column_hints,
+    make_assignment_display_name,
+    match_student_to_btck_answer,
+)
 from backend.btvn_compare import (
     compare_excel_table_snapshots,
     compare_full_model_schemas,
@@ -29,13 +37,16 @@ from backend.btvn_compare import (
     find_matching_table_snapshot,
 )
 from backend.btvn_grader import (
+    build_deterministic_btck_review,
     grade_batch_with_ai,
+    grade_btck_submission_with_ai,
     grade_with_ai,
     grade_with_ai_no_answer,
+    identify_btck_assignment_with_ai,
     match_tables_with_ai,
 )
 from database.db import get_db
-from database.models import BtvnAnswerFile
+from database.models import BtckAnswerFile, BtvnAnswerFile
 
 logger = logging.getLogger(__name__)
 
@@ -1526,3 +1537,530 @@ def delete_answer_file(answer_id: int, db: Session = Depends(get_db)):
     db.delete(ans)
     db.commit()
     return {"ok": True}
+
+
+# =====================================================================
+# BÀI TẬP CUỐI KHÓA (BTCK): KHO ĐÁP ÁN & TỰ ĐỘNG NHẬN DIỆN ĐỀ + CHẤM AI
+# =====================================================================
+
+VALID_BTCK_COURSES = {"Power Query", "Power BI"}
+
+
+def _validate_btck_course(course: str) -> str:
+    cleaned = (course or "").strip()
+    if cleaned not in VALID_BTCK_COURSES:
+        raise HTTPException(status_code=400, detail="Lớp học phải là 'Power Query' hoặc 'Power BI'.")
+    return cleaned
+
+
+def _format_clean_mcode_for_ui(code: str) -> str:
+    return format_mcode_for_ui(remove_annotations(remove_source_lines(code)))
+
+
+def _extract_btck_item(item_type: str, item_path: str, display_name: str) -> dict:
+    """Trích xuất trọn bộ M Code + Cấu trúc bảng cho 1 file/thư mục BTCK."""
+    if item_type == ".pbip":
+        raw_queries, creator = extract_pbip_mcode(item_path)
+        model_schema = extract_pbip_model_schema(item_path)
+        if creator == "Unknown":
+            creator = extract_creator("", display_name)
+        return build_btck_bundle(
+            display_name=display_name,
+            file_type=item_type,
+            creator=creator,
+            queries=filter_queries(raw_queries),
+            model_schema=model_schema,
+        )
+
+    if item_type in (".pbix", ".pbit"):
+        raw_queries, creator, model_schema = extract_pbi_file_full(item_path, display_name)
+        layout_hints = None if (model_schema or {}).get("tables") else extract_pbix_layout_column_hints(item_path)
+        return build_btck_bundle(
+            display_name=display_name,
+            file_type=item_type,
+            creator=creator,
+            queries=filter_queries(raw_queries),
+            model_schema=model_schema,
+            layout_hints=layout_hints,
+        )
+
+    raw_queries, creator = extract_excel_mcode(item_path, display_name)
+    excel_structures = extract_excel_table_structures(item_path)
+    return build_btck_bundle(
+        display_name=display_name,
+        file_type=".xlsx",
+        creator=creator,
+        queries=filter_queries(raw_queries),
+        excel_structures=excel_structures,
+    )
+
+
+def _extract_btck_answers_from_dir(root_dir: str, course: str) -> Tuple[List[dict], List[dict]]:
+    """Quét thư mục chứa tất cả đáp án BTCK, trích từng đề đáp án riêng biệt và bỏ qua file data thô không có M Code."""
+    _expand_zips_in_dir(root_dir)
+    items = _discover_submission_items(root_dir)
+    extracted: List[dict] = []
+    skipped: List[dict] = []
+
+    for item_type, item_path, display_name in items:
+        bundle = _extract_btck_item(item_type, item_path, display_name)
+        queries = bundle.get("queries") or {}
+        struct = bundle.get("structure") or {}
+        struct_tables = struct.get("tables") or {}
+
+        has_mcode = len(queries) > 0
+        has_pbi_schema = (
+            course == "Power BI"
+            and item_type in (".pbip", ".pbit", ".pbix")
+            and len(struct_tables) > 0
+        )
+
+        if not has_mcode and not has_pbi_schema:
+            skipped.append(
+                {
+                    "file_name": display_name,
+                    "reason": "Không chứa Power Query M Code / Model (bỏ qua file dữ liệu thô)",
+                }
+            )
+            continue
+
+        assignment_key = display_name.replace("\\", "/").strip("/")
+        extracted.append(
+            {
+                "assignment_key": assignment_key,
+                "assignment_name": make_assignment_display_name(assignment_key),
+                "file_type": item_type,
+                "queries": queries,
+                "structure": struct,
+            }
+        )
+
+    return extracted, skipped
+
+
+def _serialize_btck_answer_summary(row: BtckAnswerFile) -> dict:
+    queries = row.queries_json if isinstance(row.queries_json, dict) else {}
+    struct = row.structure_json if isinstance(row.structure_json, dict) else {}
+    struct_tables = struct.get("tables") if isinstance(struct.get("tables"), dict) else {}
+    rels = struct.get("relationships") if isinstance(struct.get("relationships"), list) else []
+    all_table_names = sorted(set(queries.keys()) | set(struct_tables.keys()))
+    return {
+        "id": row.id,
+        "course": row.course,
+        "assignment_key": row.assignment_key,
+        "assignment_name": row.assignment_name,
+        "file_type": row.file_type,
+        "table_count": len(queries),
+        "structure_table_count": len(struct_tables),
+        "relationship_count": len(rels),
+        "table_names": all_table_names[:20],
+        "updated_at": row.updated_at.isoformat() if row.updated_at else (row.created_at.isoformat() if row.created_at else None),
+    }
+
+
+def _btck_file_type_label(item_type: str) -> str:
+    if item_type == ".pbip":
+        return "Power BI Project (.pbip)"
+    if item_type == ".pbit":
+        return "Power BI Template (.pbit)"
+    if item_type == ".pbix":
+        return "Power BI"
+    return "Excel"
+
+
+def _grade_single_btck_item(
+    item: Tuple[str, str, str],
+    course: str,
+    answer_bank: List[dict],
+    api_key: str,
+) -> dict:
+    item_type, item_path, display_name = item
+    file_type_label = _btck_file_type_label(item_type)
+    bundle = _extract_btck_item(item_type, item_path, display_name)
+    creator = bundle.get("creator") or "Unknown"
+    s_queries = bundle.get("queries") or {}
+    s_struct = bundle.get("structure") or {}
+    s_tables = s_struct.get("tables") or {}
+
+    if not s_queries and not s_tables:
+        return {
+            "id": f"btck_{display_name}",
+            "student_file": display_name,
+            "creator": creator,
+            "file_type": file_type_label,
+            "course": course,
+            "matched_answer_id": None,
+            "matched_answer_name": None,
+            "matched_assignment_key": None,
+            "match_confidence_pct": 0,
+            "match_method": "error",
+            "match_reason": "Không trích xuất được Power Query M Code hoặc cấu trúc bảng từ bài nộp.",
+            "top_candidates": [],
+            "overall_status": "Lỗi/Không có Code",
+            "overall_feedback": (
+                "Không thể trích xuất Power Query M Code hoặc cấu trúc bảng từ file này "
+                "(với file .pbix nén VertiPaq trên Linux, vui lòng lưu sang .pbit hoặc .pbip nếu file không có M Code)."
+            ),
+            "overall_similarity_pct": 0,
+            "avg_structure_similarity_pct": 0,
+            "avg_mcode_similarity_pct": 0,
+            "matched_table_count": 0,
+            "answer_table_count": 0,
+            "missing_tables": [],
+            "extra_tables": [],
+            "relationship_check": None,
+            "tables": [],
+        }
+
+    # 1. Tự động lọc xem bài học viên thuộc đề BTCK nào trong kho đáp án
+    match_res = match_student_to_btck_answer(
+        student_bundle=bundle,
+        answer_bank=answer_bank,
+        parse_norm_fn=parse_and_normalize,
+        ai_identify_fn=identify_btck_assignment_with_ai,
+        api_key=api_key,
+    )
+    matched_ans = match_res.get("matched_answer")
+
+    if not matched_ans:
+        student_table_list = sorted(set(s_queries.keys()) | set(s_tables.keys()))
+        cand_hint = ""
+        top_cands = match_res.get("top_candidates") or []
+        if top_cands:
+            cand_str = ", ".join(f"{c['assignment_name']} ({c['score_pct']}%)" for c in top_cands[:3])
+            cand_hint = f"\n- Gợi ý gần nhất trong kho đáp án: {cand_str}."
+        return {
+            "id": f"btck_{display_name}",
+            "student_file": display_name,
+            "creator": creator,
+            "file_type": file_type_label,
+            "course": course,
+            "matched_answer_id": None,
+            "matched_answer_name": None,
+            "matched_assignment_key": None,
+            "match_confidence_pct": match_res.get("confidence_pct", 0),
+            "match_method": "unmatched",
+            "match_reason": match_res.get("match_reason", ""),
+            "top_candidates": top_cands,
+            "overall_status": "Không khớp đề BTCK",
+            "overall_feedback": (
+                f"- Không tự động nhận diện được bài làm này thuộc đề BTCK nào trong kho đáp án lớp {course}.\n"
+                f"- Các bảng tìm thấy trong bài làm: {', '.join(student_table_list[:8]) or '(Trống)'}."
+                f"{cand_hint}\n"
+                "- Chị kiểm tra lại đã chọn đúng lớp (Power Query / Power BI) và đã nạp đủ folder đáp án BTCK chưa nhé."
+            ),
+            "overall_similarity_pct": 0,
+            "avg_structure_similarity_pct": 0,
+            "avg_mcode_similarity_pct": 0,
+            "matched_table_count": 0,
+            "answer_table_count": 0,
+            "missing_tables": [],
+            "extra_tables": student_table_list,
+            "relationship_check": None,
+            "tables": [],
+        }
+
+    # 2. Đối chiếu cấu trúc bảng + M Code Power Query (+ Relationship nếu Power BI)
+    cmp_res = compare_btck_submission(
+        student_bundle=bundle,
+        answer_record=matched_ans,
+        course=course,
+        parse_norm_fn=parse_and_normalize,
+        diff_fn=get_diff_feedback,
+        clean_code_fn=clean_code_for_compare,
+        format_ui_fn=_format_clean_mcode_for_ui,
+        ai_table_map_fn=match_tables_with_ai,
+        api_key=api_key,
+    )
+
+    table_comparisons = cmp_res["table_comparisons"]
+    missing_tables = cmp_res["missing_tables"]
+    extra_tables = cmp_res["extra_tables"]
+    rel_check = cmp_res["relationship_check"]
+
+    # Fast-path: 100% khớp cả cấu trúc bảng lẫn M Code và đủ bảng -> không tốn call AI
+    all_perfect = (
+        bool(table_comparisons)
+        and not missing_tables
+        and not extra_tables
+        and (rel_check is None or bool(rel_check.get("is_match")))
+        and all(
+            tc["structure_check"].get("is_exact_match")
+            and tc["mcode_check"].get("is_identical")
+            and tc["table_name"].strip().lower() == tc["answer_table_name"].strip().lower()
+            for tc in table_comparisons
+        )
+    )
+
+    review = None
+    if not all_perfect and api_key:
+        try:
+            review = grade_btck_submission_with_ai(
+                course=course,
+                assignment_name=matched_ans["assignment_name"],
+                table_comparisons=table_comparisons,
+                missing_tables=missing_tables,
+                extra_tables=extra_tables,
+                relationship_check=rel_check,
+                api_key=api_key,
+            )
+        except Exception as e:
+            logger.warning(f"[BTCK AI Grade] Lỗi gọi Gemini ({display_name}): {e}")
+
+    deterministic = build_deterministic_btck_review(
+        course=course,
+        table_comparisons=table_comparisons,
+        missing_tables=missing_tables,
+        extra_tables=extra_tables,
+        relationship_check=rel_check,
+    )
+    final_review = review if review else deterministic
+
+    det_by_tbl = {r["table_name"].strip().lower(): r for r in deterministic.get("table_reviews") or []}
+    ai_by_tbl = {
+        str(r.get("table_name", "")).strip().lower(): r
+        for r in (final_review.get("table_reviews") or [])
+        if isinstance(r, dict) and r.get("table_name")
+    }
+
+    enriched_tables: List[dict] = []
+    for tc in table_comparisons:
+        key_l = tc["table_name"].strip().lower()
+        t_rev = ai_by_tbl.get(key_l) or det_by_tbl.get(key_l) or {}
+        enriched_tables.append(
+            {
+                "id": f"btck_{display_name}_{tc['table_name']}",
+                "student_file": display_name,
+                "creator": creator,
+                "file_type": file_type_label,
+                "matched_answer_name": matched_ans["assignment_name"],
+                "table_name": tc["table_name"],
+                "answer_table_name": tc["answer_table_name"],
+                "status": t_rev.get("status") or ("Đúng hoàn toàn" if tc["overall_similarity_pct"] == 100 else "Sai logic/Sai steps"),
+                "structure_similarity_pct": tc["structure_similarity_pct"],
+                "mcode_similarity_pct": tc["mcode_similarity_pct"],
+                "overall_similarity_pct": tc["overall_similarity_pct"],
+                "structure_check": tc["structure_check"],
+                "mcode_check": tc["mcode_check"],
+                "structure_comment": t_rev.get("structure_comment") or tc["structure_check"].get("summary", ""),
+                "mcode_comment": t_rev.get("mcode_comment") or tc["mcode_check"].get("summary", ""),
+                "feedback": t_rev.get("feedback") or "",
+                "student_code": tc["student_code"],
+                "expected_code": tc["expected_code"],
+            }
+        )
+
+    return {
+        "id": f"btck_{display_name}",
+        "student_file": display_name,
+        "creator": creator,
+        "file_type": file_type_label,
+        "course": course,
+        "matched_answer_id": matched_ans["id"],
+        "matched_answer_name": matched_ans["assignment_name"],
+        "matched_assignment_key": matched_ans["assignment_key"],
+        "match_confidence_pct": match_res.get("confidence_pct", 0),
+        "match_method": match_res.get("match_method", "auto_high"),
+        "match_reason": match_res.get("match_reason", ""),
+        "top_candidates": match_res.get("top_candidates") or [],
+        "overall_status": final_review.get("overall_status") or deterministic["overall_status"],
+        "overall_feedback": final_review.get("overall_feedback") or deterministic["overall_feedback"],
+        "overall_similarity_pct": cmp_res["overall_similarity_pct"],
+        "avg_structure_similarity_pct": cmp_res["avg_structure_similarity_pct"],
+        "avg_mcode_similarity_pct": cmp_res["avg_mcode_similarity_pct"],
+        "matched_table_count": cmp_res["matched_table_count"],
+        "answer_table_count": cmp_res["answer_table_count"],
+        "missing_tables": missing_tables,
+        "extra_tables": extra_tables,
+        "relationship_check": rel_check,
+        "tables": enriched_tables,
+    }
+
+
+def _run_btck_grading_pipeline(
+    temp_input: str,
+    course: str,
+    answer_bank: List[dict],
+    api_key: str,
+) -> List[dict]:
+    _expand_zips_in_dir(temp_input)
+    items = _discover_submission_items(temp_input)
+    if not items:
+        return []
+
+    if len(items) == 1:
+        return [_grade_single_btck_item(items[0], course, answer_bank, api_key)]
+
+    workers = min(MAX_GRADE_WORKERS, len(items))
+    results: List[dict] = []
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [
+            executor.submit(_grade_single_btck_item, item, course, answer_bank, api_key)
+            for item in items
+        ]
+        for fut in futures:
+            results.append(fut.result())
+    return results
+
+
+@router.get("/btck/answers")
+def get_btck_answers(course: Optional[str] = None, db: Session = Depends(get_db)):
+    q = db.query(BtckAnswerFile)
+    if course:
+        cleaned = _validate_btck_course(course)
+        q = q.filter(BtckAnswerFile.course == cleaned)
+    rows = q.order_by(BtckAnswerFile.course, BtckAnswerFile.assignment_name).all()
+    return [_serialize_btck_answer_summary(r) for r in rows]
+
+
+@router.post("/btck/answers/upload")
+async def upload_btck_answers(
+    course: str = Form(...),
+    replace_existing: bool = Form(False),
+    files: List[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+):
+    course_clean = _validate_btck_course(course)
+    if not files:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn thư mục hoặc file đáp án BTCK.")
+
+    temp_workspace = tempfile.mkdtemp()
+    try:
+        for up in files:
+            if not up or not up.filename:
+                continue
+            dest = _safe_join(temp_workspace, up.filename)
+            if not dest:
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            content = await up.read()
+            with open(dest, "wb") as f:
+                f.write(content)
+
+        extracted, skipped = await asyncio.to_thread(_extract_btck_answers_from_dir, temp_workspace, course_clean)
+
+        if replace_existing:
+            db.query(BtckAnswerFile).filter(BtckAnswerFile.course == course_clean).delete()
+            db.flush()
+
+        saved_summaries: List[dict] = []
+        for item in extracted:
+            existing = (
+                db.query(BtckAnswerFile)
+                .filter(
+                    BtckAnswerFile.course == course_clean,
+                    BtckAnswerFile.assignment_key == item["assignment_key"],
+                )
+                .first()
+            )
+            if existing:
+                existing.assignment_name = item["assignment_name"]
+                existing.file_type = item["file_type"]
+                existing.queries_json = item["queries"]
+                existing.structure_json = item["structure"]
+                row = existing
+            else:
+                row = BtckAnswerFile(
+                    course=course_clean,
+                    assignment_key=item["assignment_key"],
+                    assignment_name=item["assignment_name"],
+                    file_type=item["file_type"],
+                    queries_json=item["queries"],
+                    structure_json=item["structure"],
+                )
+                db.add(row)
+            db.flush()
+            saved_summaries.append(_serialize_btck_answer_summary(row))
+
+        db.commit()
+        total_saved = db.query(BtckAnswerFile).filter(BtckAnswerFile.course == course_clean).count()
+        return {
+            "course": course_clean,
+            "imported_count": len(saved_summaries),
+            "skipped_count": len(skipped),
+            "imported": saved_summaries,
+            "skipped": skipped[:30],
+            "total_saved_in_course": total_saved,
+        }
+    finally:
+        shutil.rmtree(temp_workspace, ignore_errors=True)
+
+
+@router.delete("/btck/answers/{answer_id}")
+def delete_btck_answer(answer_id: int, db: Session = Depends(get_db)):
+    row = db.query(BtckAnswerFile).filter(BtckAnswerFile.id == answer_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy đáp án BTCK.")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/btck/answers")
+def clear_btck_answers(course: str, db: Session = Depends(get_db)):
+    course_clean = _validate_btck_course(course)
+    deleted = db.query(BtckAnswerFile).filter(BtckAnswerFile.course == course_clean).delete()
+    db.commit()
+    return {"ok": True, "deleted_count": deleted, "course": course_clean}
+
+
+@router.post("/btck/grade")
+async def grade_btck_upload(
+    course: str = Form(...),
+    student_files: List[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+):
+    course_clean = _validate_btck_course(course)
+    answer_rows = (
+        db.query(BtckAnswerFile)
+        .filter(BtckAnswerFile.course == course_clean)
+        .order_by(BtckAnswerFile.assignment_name)
+        .all()
+    )
+    if not answer_rows:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Chưa có đáp án BTCK cho lớp {course_clean}. Vui lòng tải thư mục chứa đáp án BTCK trước khi chấm.",
+        )
+
+    answer_bank = [
+        {
+            "id": r.id,
+            "course": r.course,
+            "assignment_key": r.assignment_key,
+            "assignment_name": r.assignment_name,
+            "file_type": r.file_type,
+            "queries": filter_queries(dict(r.queries_json)) if isinstance(r.queries_json, dict) else {},
+            "structure": dict(r.structure_json) if isinstance(r.structure_json, dict) else {},
+        }
+        for r in answer_rows
+    ]
+
+    api_key = get_gemini_api_key(db)
+    temp_workspace = tempfile.mkdtemp()
+    temp_input = os.path.join(temp_workspace, "input")
+    os.makedirs(temp_input, exist_ok=True)
+
+    try:
+        for sf in student_files:
+            if not sf or not sf.filename:
+                continue
+            sf_path = _safe_join(temp_input, sf.filename)
+            if not sf_path:
+                continue
+            os.makedirs(os.path.dirname(sf_path), exist_ok=True)
+            content = await sf.read()
+            with open(sf_path, "wb") as f:
+                f.write(content)
+
+        submissions = await asyncio.to_thread(_run_btck_grading_pipeline, temp_input, course_clean, answer_bank, api_key)
+        flat_records = [tbl for sub in submissions for tbl in (sub.get("tables") or [])]
+        return {
+            "course": course_clean,
+            "answer_bank_count": len(answer_bank),
+            "has_gemini_key": bool(api_key),
+            "submissions": submissions,
+            "records": flat_records,
+        }
+    finally:
+        shutil.rmtree(temp_workspace, ignore_errors=True)
