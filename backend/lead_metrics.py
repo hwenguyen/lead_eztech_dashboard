@@ -444,10 +444,103 @@ def _tag_key(tag: str) -> str:
 
 
 TAG_TO_CATEGORY = {_tag_key(tag): label for label, tags in TAG_CATEGORIES.items() for tag in tags}
+TAG_CANONICAL_LABEL = {_tag_key(tag): tag for tags in TAG_CATEGORIES.values() for tag in tags}
+TAG_ORDER_INDEX = {
+    label: {_tag_key(tag): idx for idx, tag in enumerate(tags)}
+    for label, tags in TAG_CATEGORIES.items()
+}
 
 
 def _categorize_tag(tag: str) -> Optional[str]:
     return TAG_TO_CATEGORY.get(_tag_key(tag))
+
+
+def resolve_lead_representative_tag(
+    lead: Any,
+    chosen_cat: str,
+    staff_name_keys: Optional[Set[str]] = None,
+) -> str:
+    """Trả về ĐÚNG 1 tag đại diện cho mỗi lead trong nhóm `chosen_cat` (tổng các tag con == tổng lead nhóm).
+    - Với nhóm thuộc TAG_CATEGORIES (Lead Other / Đào tạo / B2C): CHỈ xét tag thuộc đúng nhóm đó,
+      bỏ qua hoàn toàn tag tên nhân viên, Đã add, hay tag nhóm khác.
+    - Với nhóm Other: chọn 1 tag duy nhất (ưu tiên tag chủ đề khác Đã add / tên NV), gộp hoa/thường.
+    """
+    raw_tags = [str(t).strip() for t in (getattr(lead, "tags", None) or []) if str(t).strip()]
+    if not raw_tags:
+        return "Chưa gắn tag"
+
+    # Ánh xạ tag_key -> nhãn hiển thị (ưu tiên nhãn chuẩn trong TAG_CANONICAL_LABEL)
+    key_to_label: Dict[str, str] = {}
+    for t in raw_tags:
+        k = _tag_key(t)
+        if not k:
+            continue
+        if k in TAG_CANONICAL_LABEL:
+            key_to_label[k] = TAG_CANONICAL_LABEL[k]
+        elif k == PHONE_TAG:
+            key_to_label[k] = "Đã add"
+        elif k not in key_to_label:
+            key_to_label[k] = t
+
+    timeline = getattr(lead, "tag_timeline", None) or []
+
+    def _pick_latest_from_keys(candidate_keys: Set[str]) -> Optional[str]:
+        latest_key = None
+        latest_time = None
+        for item in timeline:
+            if not isinstance(item, dict):
+                continue
+            k = _tag_key(str(item.get("tag") or ""))
+            if k in candidate_keys:
+                t_str = item.get("tagged_at")
+                if t_str and (latest_time is None or t_str > latest_time):
+                    latest_time = t_str
+                    latest_key = k
+        return latest_key
+
+    # 1. Nhóm chuẩn (Lead Other / Đào tạo / B2C): chỉ lấy đúng tag thuộc nhóm đó
+    if chosen_cat in TAG_CATEGORIES:
+        cat_keys = {k for k in key_to_label if TAG_TO_CATEGORY.get(k) == chosen_cat}
+        if not cat_keys:
+            return chosen_cat
+        if len(cat_keys) == 1:
+            return key_to_label[next(iter(cat_keys))]
+        latest_k = _pick_latest_from_keys(cat_keys)
+        if latest_k:
+            return key_to_label[latest_k]
+        order_map = TAG_ORDER_INDEX.get(chosen_cat, {})
+        best_k = min(cat_keys, key=lambda k: order_map.get(k, 999))
+        return key_to_label[best_k]
+
+    # 2. Nhóm Other: mỗi lead chọn đúng 1 tag đại diện (ưu tiên tag chủ đề trước Đã add & tên nhân viên)
+    all_keys = set(key_to_label.keys())
+    if len(all_keys) == 1:
+        return key_to_label[next(iter(all_keys))]
+
+    emp_keys = staff_name_keys or set()
+    lead_emp_tokens: Set[str] = set()
+    for emp in (getattr(lead, "employees", None) or []):
+        en = _tag_key(str(emp))
+        if en:
+            lead_emp_tokens.add(en)
+            parts = en.split()
+            if parts:
+                lead_emp_tokens.add(parts[-1])
+
+    def _is_aux_tag(k: str) -> bool:
+        if k == PHONE_TAG or k in emp_keys or k in lead_emp_tokens:
+            return True
+        return False
+
+    primary_keys = {k for k in all_keys if not _is_aux_tag(k)}
+    pool = primary_keys if primary_keys else all_keys
+    latest_k = _pick_latest_from_keys(pool)
+    if latest_k:
+        return key_to_label[latest_k]
+    # Nếu vẫn còn nhiều tag, ưu tiên tag khác Đã add trước
+    non_phone = [k for k in pool if k != PHONE_TAG]
+    chosen_k = sorted(non_phone if non_phone else list(pool))[0]
+    return key_to_label[chosen_k]
 
 
 def resolve_lead_tag_category(lead: Any) -> str:

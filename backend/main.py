@@ -45,6 +45,7 @@ from backend.lead_metrics import (
     _tag_key,
     _categorize_tag,
     resolve_lead_tag_category,
+    resolve_lead_representative_tag,
 )
 from etl.utils import (
     parse_pancake_date,
@@ -555,22 +556,28 @@ def get_summary(
     new_phone_tag_breakdown: Dict[str, Counter] = {k: Counter() for k in LEAD_TAG_BUCKETS}
     recontact_tag_breakdown: Dict[str, Counter] = {k: Counter() for k in LEAD_TAG_BUCKETS}
 
-    def _tally_bucket_tags(bucket_map: Dict[str, Counter], cat: str, tags_set) -> None:
-        counter = bucket_map.setdefault(cat, Counter())
-        clean_tags = [str(t).strip() for t in (tags_set or []) if str(t).strip()]
-        if not clean_tags:
-            counter["Chưa gắn tag"] += 1
-        else:
-            for t in clean_tags:
-                counter[t] += 1
+    # Tập tên nhân viên (cả tên đầy đủ và tên gọi cuối) để ưu tiên tag chủ đề trong nhóm Other
+    staff_name_keys: set = set()
+    for ld in leads.values():
+        for emp_name in (ld.employees or []):
+            ek = _tag_key(str(emp_name))
+            if ek and ek not in ("chưa phân công", "chua phan cong"):
+                staff_name_keys.add(ek)
+                parts = ek.split()
+                if parts:
+                    staff_name_keys.add(parts[-1])
+
+    def _tally_bucket_tags(bucket_map: Dict[str, Counter], cat: str, rep_tag: str) -> None:
+        bucket_map.setdefault(cat, Counter())[rep_tag] += 1
 
     def _serialize_breakdown(bucket_map: Dict[str, Counter]) -> Dict[str, Dict[str, int]]:
-        return {k: dict(c.most_common(20)) for k, c in bucket_map.items() if c}
+        return {k: dict(c.most_common(25)) for k, c in bucket_map.items() if c}
 
     for lead in leads.values():
         # Pie Chart: mỗi lead chỉ gán cho 1 nhân viên chính để tổng không bị lặp
         emp = lead.primary_employee
         chosen_cat = _resolve_lead_tag_category(lead)
+        rep_tag = resolve_lead_representative_tag(lead, chosen_cat, staff_name_keys)
 
         match_date = (not clean_date) or _lead_matches_date(lead, clean_date)
         match_type = (
@@ -606,17 +613,17 @@ def get_summary(
 
         if match_date and match_type and match_phone and match_emp:
             tag_stats[chosen_cat] += 1
-            _tally_bucket_tags(tag_breakdown, chosen_cat, lead.tags)
+            _tally_bucket_tags(tag_breakdown, chosen_cat, rep_tag)
 
         if match_date and match_type and match_emp and lead.has_phone:
             phone_tag_stats[chosen_cat] += 1
-            _tally_bucket_tags(phone_tag_breakdown, chosen_cat, lead.tags)
+            _tally_bucket_tags(phone_tag_breakdown, chosen_cat, rep_tag)
             if lead.is_new:
                 new_phone_tag_stats[chosen_cat] += 1
-                _tally_bucket_tags(new_phone_tag_breakdown, chosen_cat, lead.tags)
+                _tally_bucket_tags(new_phone_tag_breakdown, chosen_cat, rep_tag)
             else:
                 recontact_phone_tag_stats[chosen_cat] += 1
-                _tally_bucket_tags(recontact_tag_breakdown, chosen_cat, lead.tags)
+                _tally_bucket_tags(recontact_tag_breakdown, chosen_cat, rep_tag)
 
     prev_start, prev_end = _resolve_prev_period_window(start, end, clean_date)
     prev_leads = classify_leads(db, prev_start, prev_end, page_id, employee)
