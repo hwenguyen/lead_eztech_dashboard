@@ -20,6 +20,7 @@ from database.models import (
 )
 from etl.ai_autolearn import (
     clean_and_mask_messages,
+    is_duplicate_case,
     run_auto_learn,
     AUTOLEARN_DOC_NAME,
     SEEN_CONVS_KEY,
@@ -87,6 +88,40 @@ def test_run_auto_learn_dedup_and_persist():
         assert chunks[0].category == "sale"
         seen_cfg = db.query(AppConfig).filter(AppConfig.config_key == SEEN_CONVS_KEY).first()
         assert "conv_learn_1" in json.loads(seen_cfg.config_value)
+
+        # Kiểm tra lọc trùng ngữ nghĩa (embedding cosine >= 0.87) & trùng từ khóa tình huống
+        emb_base = [1.0, 0.0, 0.0]
+        emb_near = [0.99, 0.14, 0.0]  # cosine ~ 0.99 >= 0.87
+        emb_diff = [0.0, 1.0, 0.0]    # cosine = 0.0 < 0.87
+        existing = [("Tình huống: Khách hàng lo lắng về việc chia nhỏ học phí.\nCách Sale xử lý: Cho cọc 50%.", emb_base)]
+        assert is_duplicate_case("Tình huống: Khách muốn chia học phí 2 đợt.\nCách Sale xử lý: ...", emb_near, existing) is True
+        assert is_duplicate_case("Tình huống: Khách hỏi xuất hóa đơn VAT.\nCách Sale xử lý: ...", emb_diff, existing) is False
+        assert is_duplicate_case("Tình huống: Khách lo lắng chia nhỏ học phí.\nCách Sale xử lý: ...", None, existing) is True
+
+        # Thêm hội thoại mới có nội dung tương tự case cũ (same embedding) -> phải bị bỏ qua khi lưu
+        db.add(FactLeadActivity(lead_id=lead.id, conversation_id="conv_learn_2", status_tag="Đã là học viên", updated_at=get_vn_now()))
+        db.add(
+            RawConversation(
+                pancake_id="conv_learn_2",
+                page_id="Tuấn Anh Data",
+                payload={
+                    "messages": [
+                        {"role": "Khách hàng", "message": "<div>Chị hay tăng ca tối sợ học không kịp lớp</div>"},
+                        {"role": "Admin", "message": "<div>Bên em có record xem lại trọn đời ạ</div>"},
+                        {"role": "Khách hàng", "message": "<div>Ok chị đăng ký nhé</div>"},
+                        {"role": "Admin", "message": "<div>Dạ em gửi STK cho mình ạ</div>"},
+                    ]
+                },
+            )
+        )
+        db.commit()
+
+        near_dup = ["Tình huống: Khách hay tăng ca tối sợ học không kịp lịch.\nCách Sale xử lý: Có record xem lại và support 1-1."]
+        with patch("etl.ai_autolearn._call_gemini_extract", return_value=near_dup), patch(
+            "etl.ai_autolearn._embed_batch", return_value=[[0.1] * 768]
+        ):
+            added3 = run_auto_learn(db, days_back=2, max_convs=10, force=True)
+            assert added3 == 0
 
     print("ALL AUTO-LEARN TESTS PASSED!")
 

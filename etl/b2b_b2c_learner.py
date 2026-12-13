@@ -30,6 +30,7 @@ from etl.ai_autolearn import (
     _get_config,
     _resolve_gemini_key,
     _set_config,
+    is_duplicate_case,
 )
 from etl.utils import resolve_canonical_page_name
 
@@ -172,27 +173,48 @@ def _store_learned_chunks(
     clean_texts = [t.strip() for t in texts if t and len(t.strip()) >= 40]
     if not clean_texts:
         return 0
+    existing_items: List[Tuple[str, Optional[List[float]]]] = []
     if replace_existing:
         db.query(KnowledgeChunk).filter(
             KnowledgeChunk.category == "b2b_b2c",
             KnowledgeChunk.doc_name == doc_name,
         ).delete(synchronize_session=False)
+    else:
+        existing_rows = (
+            db.query(KnowledgeChunk.content, KnowledgeChunk.embedding)
+            .filter(
+                KnowledgeChunk.category == "b2b_b2c",
+                KnowledgeChunk.doc_name == doc_name,
+            )
+            .order_by(desc(KnowledgeChunk.id))
+            .limit(MAX_B2B_B2C_CHUNKS)
+            .all()
+        )
+        existing_items = [
+            (c or "", emb if isinstance(emb, list) else None)
+            for c, emb in existing_rows
+            if c
+        ]
 
     embeddings = _embed_batch(clean_texts, api_key)
     doc_id = f"doc_{uuid.uuid4().hex[:10]}"
     added = 0
-    for idx, (txt, emb) in enumerate(zip(clean_texts, embeddings)):
+    for txt, emb in zip(clean_texts, embeddings):
+        if is_duplicate_case(txt, emb, existing_items):
+            logger.info(f"Bỏ qua B2B/B2C chunk trùng lặp: {txt.splitlines()[0][:80]}")
+            continue
         db.add(
             KnowledgeChunk(
                 doc_id=doc_id,
                 doc_name=doc_name,
                 category="b2b_b2c",
-                chunk_index=idx,
+                chunk_index=added,
                 content=txt,
                 embedding=emb,
                 created_by="b2b_b2c_learner_etl",
             )
         )
+        existing_items.append((txt, emb if isinstance(emb, list) else None))
         added += 1
     return added
 
