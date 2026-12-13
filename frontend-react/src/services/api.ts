@@ -285,6 +285,10 @@ export interface SummaryData {
   phone_other_tag_breakdown?: Record<string, number>;
   new_phone_other_tag_breakdown?: Record<string, number>;
   recontact_other_tag_breakdown?: Record<string, number>;
+  tag_breakdown?: Record<string, Record<string, number>>;
+  phone_tag_breakdown?: Record<string, Record<string, number>>;
+  new_phone_tag_breakdown?: Record<string, Record<string, number>>;
+  recontact_tag_breakdown?: Record<string, Record<string, number>>;
   previous_period?: PreviousSummaryData;
 }
 

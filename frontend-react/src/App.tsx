@@ -1554,14 +1554,13 @@ function App() {
                               </select>
                             }
                             colorMap={TAG_PIE_COLOR_MAP}
-                            breakdownMap={{
-                              Other:
-                                phoneCategoryFilter === 'new'
-                                  ? summary?.new_phone_other_tag_breakdown
-                                  : phoneCategoryFilter === 'recontact'
-                                  ? summary?.recontact_other_tag_breakdown
-                                  : summary?.phone_other_tag_breakdown,
-                            }}
+                            breakdownMap={
+                              phoneCategoryFilter === 'new'
+                                ? summary?.new_phone_tag_breakdown
+                                : phoneCategoryFilter === 'recontact'
+                                ? summary?.recontact_tag_breakdown
+                                : summary?.phone_tag_breakdown
+                            }
                           />
                           <StatsPieChart
                             title="Tổng Lead / Phân loại Lead"
@@ -1576,9 +1575,7 @@ function App() {
                               }
                             }}
                             colorMap={TAG_PIE_COLOR_MAP}
-                            breakdownMap={{
-                              Other: summary?.other_tag_breakdown,
-                            }}
+                            breakdownMap={summary?.tag_breakdown}
                           />
                         </div>
 
