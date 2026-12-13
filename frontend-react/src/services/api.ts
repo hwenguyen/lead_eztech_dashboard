@@ -281,6 +281,10 @@ export interface SummaryData {
   phone_tag_stats?: Record<string, number>;
   new_phone_tag_stats?: Record<string, number>;
   recontact_phone_tag_stats?: Record<string, number>;
+  other_tag_breakdown?: Record<string, number>;
+  phone_other_tag_breakdown?: Record<string, number>;
+  new_phone_other_tag_breakdown?: Record<string, number>;
+  recontact_other_tag_breakdown?: Record<string, number>;
   previous_period?: PreviousSummaryData;
 }
 
@@ -650,6 +654,9 @@ export interface BroadcastPreviewParams {
   tags?: string[];
   time_filter?: string;
   days_ago?: number;
+  date_field?: 'last_contact' | 'first_contact';
+  date_from?: string;
+  date_to?: string;
   phone_filter?: string;
   limit?: number;
   template: string;
@@ -704,6 +711,9 @@ export interface BroadcastStartParams {
   tags?: string[];
   time_filter?: string;
   days_ago?: number;
+  date_field?: 'last_contact' | 'first_contact';
+  date_from?: string;
+  date_to?: string;
   phone_filter?: string;
   limit: number;
   delay: number;

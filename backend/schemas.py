@@ -27,6 +27,10 @@ class LeadMetricsSummary(BaseModel):
     phone_tag_stats: Optional[dict] = None
     new_phone_tag_stats: Optional[dict] = None
     recontact_phone_tag_stats: Optional[dict] = None
+    other_tag_breakdown: Optional[dict] = None
+    phone_other_tag_breakdown: Optional[dict] = None
+    new_phone_other_tag_breakdown: Optional[dict] = None
+    recontact_other_tag_breakdown: Optional[dict] = None
     previous_period: Optional[LeadMetricsPrevious] = None
 
 class LeadResponse(BaseModel):

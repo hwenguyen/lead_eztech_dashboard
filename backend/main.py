@@ -550,6 +550,18 @@ def get_summary(
     phone_tag_stats: Counter = Counter(tag_seed)
     new_phone_tag_stats: Counter = Counter(tag_seed)
     recontact_phone_tag_stats: Counter = Counter(tag_seed)
+    other_tag_breakdown: Counter = Counter()
+    phone_other_tag_breakdown: Counter = Counter()
+    new_phone_other_tag_breakdown: Counter = Counter()
+    recontact_other_tag_breakdown: Counter = Counter()
+
+    def _tally_other_tags(counter: Counter, tags_set) -> None:
+        clean_tags = [str(t).strip() for t in (tags_set or []) if str(t).strip()]
+        if not clean_tags:
+            counter["Chưa gắn tag"] += 1
+        else:
+            for t in clean_tags:
+                counter[t] += 1
 
     for lead in leads.values():
         # Pie Chart: mỗi lead chỉ gán cho 1 nhân viên chính để tổng không bị lặp
@@ -583,20 +595,28 @@ def get_summary(
                 ratio_recontact_leads += 1
 
         if match_date and match_type and match_phone and match_tag:
-            if lead.is_new:
+            if lead.is_new and emp and normalize_text(emp) != "chưa phân công":
                 new_leads_employee_stats[emp] += 1
             if lead.has_phone:
                 phone_leads_employee_stats[emp] += 1
 
         if match_date and match_type and match_phone and match_emp:
             tag_stats[chosen_cat] += 1
+            if chosen_cat == "Other":
+                _tally_other_tags(other_tag_breakdown, lead.tags)
 
         if match_date and match_type and match_emp and lead.has_phone:
             phone_tag_stats[chosen_cat] += 1
+            if chosen_cat == "Other":
+                _tally_other_tags(phone_other_tag_breakdown, lead.tags)
             if lead.is_new:
                 new_phone_tag_stats[chosen_cat] += 1
+                if chosen_cat == "Other":
+                    _tally_other_tags(new_phone_other_tag_breakdown, lead.tags)
             else:
                 recontact_phone_tag_stats[chosen_cat] += 1
+                if chosen_cat == "Other":
+                    _tally_other_tags(recontact_other_tag_breakdown, lead.tags)
 
     prev_start, prev_end = _resolve_prev_period_window(start, end, clean_date)
     prev_leads = classify_leads(db, prev_start, prev_end, page_id, employee)
@@ -625,6 +645,10 @@ def get_summary(
         phone_tag_stats=dict(phone_tag_stats),
         new_phone_tag_stats=dict(new_phone_tag_stats),
         recontact_phone_tag_stats=dict(recontact_phone_tag_stats),
+        other_tag_breakdown=dict(other_tag_breakdown.most_common(20)),
+        phone_other_tag_breakdown=dict(phone_other_tag_breakdown.most_common(20)),
+        new_phone_other_tag_breakdown=dict(new_phone_other_tag_breakdown.most_common(20)),
+        recontact_other_tag_breakdown=dict(recontact_other_tag_breakdown.most_common(20)),
         previous_period=previous_period,
     )
 
