@@ -59,6 +59,45 @@ const TAG_PIE_COLOR_MAP: Record<string, string> = {
   'Other': '#F5B400',
 };
 
+const ALLOWED_SUBTAGS_BY_GROUP: Record<string, Set<string>> = {
+  'Lead Other': new Set(['lead other', 'support other', 'hv khác', 'tiktok hv other']),
+  'Đào tạo': new Set([
+    'đào tạo',
+    'hv tckt',
+    'tiktok hv tckt',
+    'tiktok tckt',
+    'tiktok sv tckt',
+    'hv sinh viên',
+    'khoá học',
+    'khóa học',
+    'academy',
+  ]),
+  'B2C': new Set(['b2c']),
+};
+
+function sanitizeTagBreakdown(
+  raw?: Record<string, Record<string, number>>
+): Record<string, Record<string, number>> | undefined {
+  if (!raw) return undefined;
+  const out: Record<string, Record<string, number>> = {};
+  for (const [group, subMap] of Object.entries(raw)) {
+    const allowed = ALLOWED_SUBTAGS_BY_GROUP[group];
+    if (!allowed) {
+      out[group] = subMap;
+      continue;
+    }
+    const filtered: Record<string, number> = {};
+    for (const [tag, cnt] of Object.entries(subMap || {})) {
+      const key = tag.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (allowed.has(key)) {
+        filtered[tag] = (filtered[tag] || 0) + cnt;
+      }
+    }
+    out[group] = filtered;
+  }
+  return out;
+}
+
 type TabId = AppTabId | 'profile';
 
 const VALID_TABS = new Set<TabId>([
@@ -1554,13 +1593,13 @@ function App() {
                               </select>
                             }
                             colorMap={TAG_PIE_COLOR_MAP}
-                            breakdownMap={
+                            breakdownMap={sanitizeTagBreakdown(
                               phoneCategoryFilter === 'new'
                                 ? summary?.new_phone_tag_breakdown
                                 : phoneCategoryFilter === 'recontact'
                                 ? summary?.recontact_tag_breakdown
                                 : summary?.phone_tag_breakdown
-                            }
+                            )}
                           />
                           <StatsPieChart
                             title="Tổng Lead / Phân loại Lead"
@@ -1575,7 +1614,7 @@ function App() {
                               }
                             }}
                             colorMap={TAG_PIE_COLOR_MAP}
-                            breakdownMap={summary?.tag_breakdown}
+                            breakdownMap={sanitizeTagBreakdown(summary?.tag_breakdown)}
                           />
                         </div>
 
