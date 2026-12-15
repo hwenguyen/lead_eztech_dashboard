@@ -2922,7 +2922,9 @@ export const fetchScheduledMessages = async (
   status: 'pending' | 'sent' | 'failed' | 'cancelled' | 'all' = 'pending',
   limit = 40
 ): Promise<{ items: ScheduledMessageItem[]; pending_count: number }> => {
-  const res = await apiClient.get('/scheduled-messages', { params: { status, limit } });
+  const res = await apiClient.get('/scheduled-messages', {
+    params: { status, limit, _ts: Date.now() },
+  });
   return res.data;
 };
 

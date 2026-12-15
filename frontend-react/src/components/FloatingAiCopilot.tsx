@@ -305,6 +305,7 @@ export const FloatingAiCopilot: React.FC<FloatingAiCopilotProps> = ({
           scheduled_at: sendScheduleAt,
         });
         showAppToast(res.message || 'Đã hẹn giờ gửi tin nhắn!', 'success');
+        window.dispatchEvent(new CustomEvent('eztech-scheduled-updated'));
         setSendMessage('');
         setSendImages([]);
         setSelectedTplId('');

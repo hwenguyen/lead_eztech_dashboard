@@ -706,6 +706,30 @@ def test_remind_recent_messages_endpoint():
     print("test_remind_recent_messages_endpoint PASSED")
 
 
+def test_scheduled_messages_no_http_cache():
+    from datetime import timedelta
+    from fastapi.testclient import TestClient
+    from backend.main import app
+    from backend.auth import create_jwt_token, get_current_user
+    from database.db import get_db
+
+    db = make_db()
+    _, sale_a, _, _, _, _ = seed_users_and_deals(db)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: sale_a
+    try:
+        client = TestClient(app)
+        tok = create_jwt_token({"sub": sale_a.username}, timedelta(hours=1))
+        res = client.get("/api/scheduled-messages", params={"status": "all", "limit": 50}, headers={"Authorization": f"Bearer {tok}"})
+        assert res.status_code == 200
+        cc = res.headers.get("cache-control", "")
+        assert "no-store" in cc and "max-age=180" not in cc, f"Unexpected Cache-Control: {cc!r}"
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_current_user, None)
+    print("test_scheduled_messages_no_http_cache PASSED")
+
+
 if __name__ == "__main__":
     test_whitelist_and_rbac_preview()
     test_execute_checklist_and_reminder()
@@ -716,4 +740,5 @@ if __name__ == "__main__":
     test_weekly_template_learner()
     test_copilot_chat_template_search_and_strict_page()
     test_remind_recent_messages_endpoint()
+    test_scheduled_messages_no_http_cache()
     print("ALL AI COPILOT TESTS PASSED!")

@@ -116,6 +116,7 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
   const [scheduledList, setScheduledList] = useState<ScheduledMessageItem[]>([]);
   const [scheduledPendingCount, setScheduledPendingCount] = useState(0);
   const [scheduledLoading, setScheduledLoading] = useState(false);
+  const [scheduledError, setScheduledError] = useState<string | null>(null);
   const [dispatchingDue, setDispatchingDue] = useState(false);
   const sendFormRef = useRef<HTMLFormElement | null>(null);
   const [recentMsgsByConv, setRecentMsgsByConv] = useState<
@@ -288,21 +289,27 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
 
   const loadScheduledQueue = useCallback(async () => {
     setScheduledLoading(true);
+    setScheduledError(null);
     try {
       const res = await fetchScheduledMessages('all', 50);
       setScheduledList(res.items || []);
       setScheduledPendingCount(res.pending_count || 0);
-    } catch {
-      // ignore initial count fetch errors
+    } catch (err: any) {
+      setScheduledError(err?.response?.data?.detail || 'Không thể tải danh sách tin nhắn hẹn giờ. Vui lòng thử lại.');
     } finally {
       setScheduledLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchScheduledMessages('pending', 10)
-      .then(res => setScheduledPendingCount(res.pending_count || 0))
-      .catch(() => {});
+    const refreshPendingCount = () => {
+      fetchScheduledMessages('pending', 10)
+        .then(res => setScheduledPendingCount(res.pending_count || 0))
+        .catch(() => {});
+    };
+    refreshPendingCount();
+    window.addEventListener('eztech-scheduled-updated', refreshPendingCount);
+    return () => window.removeEventListener('eztech-scheduled-updated', refreshPendingCount);
   }, []);
 
   const handleOpenSendModal = useCallback((lead: RemindLeadItem) => {
@@ -464,6 +471,9 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
           image_ids: selectedImages.map(img => img.id),
           scheduled_at: scheduleAt.trim(),
         });
+        if (res.item) {
+          setScheduledList(prev => [res.item, ...prev.filter(it => it.id !== res.item.id)]);
+        }
         setScheduledPendingCount(c => c + 1);
         showAppToast(res.message || 'Đã lên lịch gửi tin nhắn!', 'success');
         setSendLead(null);
@@ -1723,6 +1733,17 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
           <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
             <Loader2 className="w-4 h-4 animate-spin text-eztech" />
             <span>Đang tải danh sách lịch gửi...</span>
+          </div>
+        ) : scheduledError ? (
+          <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center justify-between gap-3">
+            <span>{scheduledError}</span>
+            <button
+              type="button"
+              onClick={() => void loadScheduledQueue()}
+              className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 cursor-pointer shrink-0"
+            >
+              Thử lại
+            </button>
           </div>
         ) : scheduledList.length === 0 ? (
           <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
