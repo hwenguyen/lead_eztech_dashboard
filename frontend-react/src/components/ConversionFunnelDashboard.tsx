@@ -113,22 +113,11 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
   // Breakdown order: Page/Kênh FIRST -> Nhân viên SECOND
   const [breakdownTab, setBreakdownTab] = useState<'channel' | 'employee'>('channel');
 
-  // Tag trend visibility toggles
-  const [visibleTrendTags, setVisibleTrendTags] = useState<Set<string>>(
-    () => new Set(TAG_TREND_SERIES.map((s) => s.key))
-  );
+  // Single-select tag trend filter ('all' shows all lines; picking a tag isolates only that tag)
+  const [selectedTrendTag, setSelectedTrendTag] = useState<string>('all');
 
-  const toggleTrendTag = (key: string) => {
-    setVisibleTrendTags((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) {
-        if (next.size > 1) next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
-  };
+  // Inline stage transition expansion on funnel (does NOT scroll to bottom table)
+  const [expandedFunnelStage, setExpandedFunnelStage] = useState<string | null>(null);
 
   // AI Root-cause state
   const [aiStageKey, setAiStageKey] = useState<string>('');
@@ -180,6 +169,9 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         );
         if (signal?.aborted) return;
         setSummary(res);
+        if (res.saved_ai_why) {
+          setAiInsight((prev) => prev || res.saved_ai_why || null);
+        }
         setAiStageKey((prev) => {
           if (prev && ['co_thong_tin', 'da_gui_tt', 'remind', 'quan_tam_sau', 'dong_y_hoc'].includes(prev)) return prev;
           return res.kpis.biggest_dropoff?.from_key || res.kpis.top_ghost_stage?.key || 'da_gui_tt';
@@ -199,12 +191,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
     void loadSummary(ctrl.signal);
     return () => ctrl.abort();
   }, [loadSummary]);
-
-  // Clear stale AI insight when scope changes
-  useEffect(() => {
-    setAiInsight(null);
-    setAiError(null);
-  }, [startDate, endDate, channelScope, cohortMode, employee, ghostDays]);
 
   const loadLeads = useCallback(
     async (signal?: AbortSignal) => {
@@ -627,7 +613,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
           <div className="space-y-1.5">
             {stages.map((st, idx) => {
               const widthPct = maxReached > 0 ? Math.max(st.reached_count > 0 ? 5 : 0, Math.round((st.reached_count / maxReached) * 100)) : 0;
-              const isSelected = selectedStageKey === st.key;
               const isBranch = Boolean(st.is_branch);
               const isBiggestDrop = !isBranch && kpis?.biggest_dropoff?.to_key === st.key;
               return (
@@ -686,11 +671,17 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
 
                   <button
                     type="button"
-                    onClick={() => handleSelectStageAndScroll(st.key, st.key !== 'da_la_hoc_vien')}
-                    className={`w-full text-left flex flex-col sm:flex-row sm:items-center gap-2.5 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                    aria-expanded={expandedFunnelStage === st.key}
+                    onClick={() => {
+                      if (st.key === 'da_la_hoc_vien') return;
+                      setExpandedFunnelStage((prev) => (prev === st.key ? null : st.key));
+                    }}
+                    className={`w-full text-left flex flex-col sm:flex-row sm:items-center gap-2.5 py-2.5 rounded-lg border transition-colors ${
+                      st.key === 'da_la_hoc_vien' ? 'cursor-default' : 'cursor-pointer'
+                    } ${
                       isBranch ? 'pl-6 pr-3 border-dashed border-amber-300/80 bg-amber-50/30 hover:bg-amber-50/60' : 'px-3'
                     } ${
-                      isSelected
+                      expandedFunnelStage === st.key
                         ? 'border-eztech bg-eztech-light/50'
                         : isBranch
                         ? ''
@@ -729,6 +720,42 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                       )}
                     </div>
                   </button>
+
+                  {expandedFunnelStage === st.key && summary?.stage_transitions?.[st.key] && (() => {
+                    const tr = summary.stage_transitions[st.key];
+                    return (
+                      <div className="ml-2 sm:ml-6 p-3 rounded-lg bg-slate-50/90 border border-slate-200/80 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold text-navy tabular-nums">
+                            Từ <span className="text-eztech">{st.label}</span> ({tr.base_count.toLocaleString()} khách) sang các tag sau:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectStageAndScroll(st.key, true)}
+                            className="text-[11px] font-semibold text-eztech hover:underline cursor-pointer"
+                          >
+                            Xem danh sách dưới →
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                          {tr.targets.map((tgt) => (
+                            <span
+                              key={tgt.to_key}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-slate-200 text-[11px] text-slate-700"
+                            >
+                              <ArrowRight className="w-3 h-3 text-slate-400" />
+                              <span className="font-medium">{tgt.to_label}:</span>
+                              <b className="text-navy">{tgt.rate_pct}%</b>
+                              <span className="text-slate-400">({tgt.count.toLocaleString()})</span>
+                            </span>
+                          ))}
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 border border-rose-200/80 text-[11px] text-rose-700">
+                            Dừng tại đây: <b>{tr.stuck_pct}%</b> ({tr.stuck_count.toLocaleString()} · {tr.ghosted_count.toLocaleString()} ghost)
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -792,17 +819,30 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-navy">Xu hướng gắn tag theo ngày</h3>
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedTrendTag('all')}
+              className={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
+                selectedTrendTag === 'all'
+                  ? 'bg-navy border-navy text-white'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              Tất cả
+            </button>
             {TAG_TREND_SERIES.map((s) => {
-              const active = visibleTrendTags.has(s.key);
+              const active = selectedTrendTag === s.key;
               return (
                 <button
                   key={s.key}
                   type="button"
-                  onClick={() => toggleTrendTag(s.key)}
+                  onClick={() => setSelectedTrendTag((prev) => (prev === s.key ? 'all' : s.key))}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer tabular-nums ${
                     active
-                      ? 'bg-white border-slate-300 text-navy'
-                      : 'bg-slate-50 border-slate-200 text-slate-400 opacity-60'
+                      ? 'bg-eztech-light border-eztech text-navy font-semibold'
+                      : selectedTrendTag === 'all'
+                      ? 'bg-white border-slate-300 text-navy hover:bg-slate-50'
+                      : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-navy'
                   }`}
                 >
                   <span
@@ -846,7 +886,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                   contentStyle={{ borderRadius: 10, border: '1px solid #E2E8F0', fontSize: 12 }}
                 />
                 {TAG_TREND_SERIES.map((s) =>
-                  visibleTrendTags.has(s.key) ? (
+                  selectedTrendTag === 'all' || selectedTrendTag === s.key ? (
                     <Line
                       key={s.key}
                       type="monotone"
@@ -1064,7 +1104,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                 </div>
                 <div className="text-[10.5px] text-slate-400">
                   Chặng: <b>{aiInsight.stage_label}</b> · Mẫu: {aiInsight.sample_size} hội thoại · {aiInsight.analyzed_at}
-                  {aiInsight.cached ? ' (cache)' : ''}
+                  {aiInsight.filter_summary ? ` · ${aiInsight.filter_summary.start_date} → ${aiInsight.filter_summary.end_date}` : ''}
                 </div>
               </div>
 

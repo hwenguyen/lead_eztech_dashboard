@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from backend.lead_metrics import _strip_tz, normalize_text, resolve_period
 from backend.rbac_config import employee_matches_field
 from database.db import get_db
-from database.models import DealWin, DimLead, FactLeadActivity, RawConversation
+from database.models import AppConfig, DealWin, DimLead, FactLeadActivity, RawConversation
 from etl.utils import (
     KNOWN_PAGE_NAMES,
     VN_TZ,
@@ -78,6 +78,43 @@ _AI_WHY_LOCK = threading.Lock()
 _AI_WHY_CACHE: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
 _AI_WHY_TTL = 1800.0  # 30 phút
 _AI_WHY_MAX_KEYS = 30
+
+AI_WHY_CONFIG_KEY = "CONVERSION_FUNNEL_AI_WHY_JSON"
+_SAVED_AI_WHY_LOCK = threading.Lock()
+_SAVED_AI_WHY_LOADED = False
+_SAVED_AI_WHY_DATA: Optional[Dict[str, Any]] = None
+
+
+def _load_saved_ai_why(db: Session) -> Optional[Dict[str, Any]]:
+    global _SAVED_AI_WHY_LOADED, _SAVED_AI_WHY_DATA
+    with _SAVED_AI_WHY_LOCK:
+        if _SAVED_AI_WHY_LOADED:
+            return _SAVED_AI_WHY_DATA
+    try:
+        row = db.query(AppConfig).filter(AppConfig.config_key == AI_WHY_CONFIG_KEY).first()
+        data = json.loads(row.config_value) if (row and row.config_value) else None
+        if not isinstance(data, dict):
+            data = None
+    except Exception:
+        data = None
+    with _SAVED_AI_WHY_LOCK:
+        _SAVED_AI_WHY_DATA = data
+        _SAVED_AI_WHY_LOADED = True
+        return _SAVED_AI_WHY_DATA
+
+
+def _save_ai_why(db: Session, payload: Dict[str, Any]) -> None:
+    global _SAVED_AI_WHY_LOADED, _SAVED_AI_WHY_DATA
+    serialized = json.dumps(payload, ensure_ascii=False)
+    row = db.query(AppConfig).filter(AppConfig.config_key == AI_WHY_CONFIG_KEY).first()
+    if row:
+        row.config_value = serialized
+    else:
+        db.add(AppConfig(config_key=AI_WHY_CONFIG_KEY, config_value=serialized))
+    db.commit()
+    with _SAVED_AI_WHY_LOCK:
+        _SAVED_AI_WHY_DATA = payload
+        _SAVED_AI_WHY_LOADED = True
 
 
 def clear_conversion_funnel_cache() -> None:
@@ -871,6 +908,47 @@ def _is_customer_message(msg: Dict[str, Any]) -> Optional[bool]:
     return None
 
 
+def _compute_stage_transitions(records: List[Dict[str, Any]], ghost_days: int) -> Dict[str, Dict[str, Any]]:
+    """Tính tỷ lệ chuyển sang từng chặng phía sau cho mỗi chặng nguồn (kể cả nhánh Remind)."""
+    def _reached(r: Dict[str, Any], idx: int) -> bool:
+        hi = int(r.get("highest_stage_idx", -1))
+        if hi < 0:
+            return False
+        if idx == REMIND_STAGE_IDX:
+            return REMIND_STAGE_IDX in _record_ever_set(r)
+        return hi >= idx
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for src_idx in range(WON_STAGE_IDX):
+        src_key = FUNNEL_STAGES[src_idx][0]
+        src_recs = [r for r in records if _reached(r, src_idx)]
+        base_cnt = len(src_recs)
+        stuck_cnt = sum(1 for r in src_recs if int(r.get("highest_stage_idx", -1)) == src_idx)
+        ghost_cnt = sum(
+            1 for r in src_recs
+            if int(r.get("highest_stage_idx", -1)) == src_idx and r.get("days_since_last_contact", 0) >= ghost_days
+        )
+        targets: List[Dict[str, Any]] = []
+        for dst_idx in range(src_idx + 1, len(FUNNEL_STAGES)):
+            cnt = sum(1 for r in src_recs if _reached(r, dst_idx))
+            targets.append(
+                {
+                    "to_key": FUNNEL_STAGES[dst_idx][0],
+                    "to_label": FUNNEL_STAGES[dst_idx][1],
+                    "count": cnt,
+                    "rate_pct": round(cnt / base_cnt * 100.0, 1) if base_cnt > 0 else 0.0,
+                }
+            )
+        out[src_key] = {
+            "base_count": base_cnt,
+            "stuck_count": stuck_cnt,
+            "stuck_pct": round(stuck_cnt / base_cnt * 100.0, 1) if base_cnt > 0 else 0.0,
+            "ghosted_count": ghost_cnt,
+            "targets": targets,
+        }
+    return out
+
+
 def _compute_tag_trend(
     records: List[Dict[str, Any]],
     start: datetime,
@@ -945,6 +1023,8 @@ def get_conversion_funnel_summary(
             filtered_records, metrics["kpis"], metrics["stages"], by_channel, by_employee, ghost_days
         )
         tag_trend = _compute_tag_trend(filtered_records, start, end)
+        stage_transitions = _compute_stage_transitions(filtered_records, ghost_days)
+        saved_ai_why = _load_saved_ai_why(db)
 
         return {
             "start_date": start.strftime("%Y-%m-%d"),
@@ -955,9 +1035,11 @@ def get_conversion_funnel_summary(
             "employees": employees,
             "untagged_count": metrics["kpis"]["total_untagged"],
             **metrics,
+            "stage_transitions": stage_transitions,
             "tag_trend": tag_trend,
             "ghost_aging_by_stage": ghost_aging_by_stage,
             "why_insights": why_insights,
+            "saved_ai_why": saved_ai_why,
             "by_channel": by_channel,
             "by_employee": by_employee,
         }
@@ -1167,11 +1249,24 @@ def analyze_conversion_funnel_why(
             "sample_size": analyzed_n,
             "analyzed_at": analyzed_at,
             "cached": False,
+            "filter_summary": {
+                "start_date": start.strftime("%Y-%m-%d"),
+                "end_date": end.strftime("%Y-%m-%d"),
+                "channel_scope": norm_scope,
+                "employee": emp_key or None,
+                "ghost_days": req.ghost_days,
+            },
             "last_sender_stats": last_sender_stats,
             "summary": str(parsed.get("summary") or "Đã phân tích xong các hội thoại mẫu.").strip(),
             "root_causes": root_causes,
             "quick_wins": quick_wins,
         }
+
+        try:
+            _save_ai_why(db, result)
+        except Exception as save_exc:
+            logger.warning(f"Failed to persist AI why insight to AppConfig: {save_exc}")
+            db.rollback()
 
         with _AI_WHY_LOCK:
             if len(_AI_WHY_CACHE) >= _AI_WHY_MAX_KEYS:

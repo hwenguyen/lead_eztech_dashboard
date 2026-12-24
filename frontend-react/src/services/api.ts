@@ -2981,6 +2981,19 @@ export interface ConversionFunnelBreakdownRow {
   weakest_transition: { label: string; rate: number; drop_count: number } | null;
 }
 
+export interface ConversionFunnelStageTransition {
+  base_count: number;
+  stuck_count: number;
+  stuck_pct: number;
+  ghosted_count: number;
+  targets: Array<{
+    to_key: string;
+    to_label: string;
+    count: number;
+    rate_pct: number;
+  }>;
+}
+
 export interface ConversionFunnelTagTrendPoint {
   date: string;
   co_thong_tin: number;
@@ -3040,6 +3053,13 @@ export interface ConversionFunnelAiWhyResponse {
   sample_size: number;
   analyzed_at: string;
   cached: boolean;
+  filter_summary?: {
+    start_date: string;
+    end_date: string;
+    channel_scope: string;
+    employee?: string | null;
+    ghost_days: number;
+  };
   last_sender_stats: {
     customer_last_count: number;
     sale_last_count: number;
@@ -3085,9 +3105,11 @@ export interface ConversionFunnelSummaryResponse {
   };
   stages: ConversionFunnelStage[];
   branch_transitions?: ConversionFunnelBranchTransitions;
+  stage_transitions?: Record<string, ConversionFunnelStageTransition>;
   tag_trend?: ConversionFunnelTagTrendPoint[];
   ghost_aging_by_stage?: ConversionFunnelGhostAging[];
   why_insights?: ConversionFunnelWhyInsights;
+  saved_ai_why?: ConversionFunnelAiWhyResponse | null;
   by_channel: ConversionFunnelBreakdownRow[];
   by_employee: ConversionFunnelBreakdownRow[];
 }
