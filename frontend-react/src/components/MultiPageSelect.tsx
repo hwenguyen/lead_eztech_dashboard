@@ -149,7 +149,7 @@ export const MultiPageSelect: React.FC<MultiPageSelectProps> = ({
         <div
           role="listbox"
           aria-multiselectable="true"
-          className="absolute left-0 mt-1.5 w-72 sm:w-80 max-w-[90vw] z-40 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden"
+          className="absolute left-0 mt-1.5 min-w-full w-72 sm:w-auto sm:min-w-[280px] sm:max-w-[420px] max-w-[90vw] z-40 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden"
         >
           <div className="p-2 border-b border-slate-100 flex items-center gap-2">
             <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />

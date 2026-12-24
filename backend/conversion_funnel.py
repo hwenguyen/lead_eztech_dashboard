@@ -33,6 +33,7 @@ from database.models import AppConfig, DealWin, DimLead, FactLeadActivity, RawCo
 from etl.utils import (
     KNOWN_PAGE_NAMES,
     VN_TZ,
+    ZALO_PAGE_NAMES,
     build_pancake_url,
     normalize_phone,
     parse_pancake_date,
@@ -1059,6 +1060,7 @@ def get_conversion_funnel_summary(
             "channel_scope": _normalize_channel_scope_key(channel_scope),
             "cohort_mode": "created" if cohort_mode == "created" else "active",
             "ghost_days": ghost_days,
+            "zalo_channels": sorted(ZALO_PAGE_NAMES),
             "employees": employees,
             "untagged_count": metrics["kpis"]["total_untagged"],
             **metrics,

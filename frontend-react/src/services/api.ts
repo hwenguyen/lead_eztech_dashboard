@@ -3089,6 +3089,7 @@ export interface ConversionFunnelSummaryResponse {
   channel_scope: string;
   cohort_mode: 'active' | 'created';
   ghost_days: number;
+  zalo_channels?: string[];
   employees: string[];
   untagged_count: number;
   kpis: {

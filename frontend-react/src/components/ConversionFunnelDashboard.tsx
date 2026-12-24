@@ -45,7 +45,6 @@ import { ErrorBanner } from './ErrorBanner';
 import { MultiPageSelect } from './MultiPageSelect';
 
 interface ConversionFunnelDashboardProps {
-  pagesList: string[];
   zaloPages: string[];
 }
 
@@ -93,7 +92,6 @@ const SEVERITY_DOT: Record<string, string> = {
 };
 
 export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps> = ({
-  pagesList,
   zaloPages,
 }) => {
   const [startDate, setStartDate] = useState(() => format(subDays(new Date(), 29), 'yyyy-MM-dd'));
@@ -317,6 +315,20 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
     [summary?.ghost_aging_by_stage]
   );
 
+  const hasMidGhost = useMemo(
+    () => ghostAgingData.some((d) => d.mid_ghost > 0),
+    [ghostAgingData]
+  );
+  const hasColdGhost = useMemo(
+    () => ghostAgingData.some((d) => d.cold_ghost > 0),
+    [ghostAgingData]
+  );
+
+  const availableZaloPages = useMemo(() => {
+    const merged = zaloPages.length > 0 ? zaloPages : (summary?.zalo_channels || []);
+    return Array.from(new Set(merged)).filter(Boolean);
+  }, [zaloPages, summary?.zalo_channels]);
+
   const tagTrendData = useMemo(
     () =>
       (summary?.tag_trend || []).map((pt) => ({
@@ -379,7 +391,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
             </label>
             <MultiPageSelect
               id="cf-scope"
-              pagesList={zaloPages.length > 0 ? zaloPages : pagesList}
+              pagesList={availableZaloPages}
               zaloPages={[]}
               selected={selectedScopeTokens}
               onChange={(next) => {
@@ -790,54 +802,128 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         </div>
 
         {/* Right: Recharts Stacked BarChart — Ghost Aging by Stage */}
-        <div className="xl:col-span-5 bg-white rounded-xl border border-slate-200/80 shadow-card p-5 flex flex-col">
-          <div className="mb-3">
+        <div className="xl:col-span-5 bg-white rounded-xl border border-slate-200/80 shadow-card p-5 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-navy">Phân bổ tuổi Ghost theo chặng</h3>
+            <span className="text-xs font-mono font-bold text-amber-700 tabular-nums">
+              {ghostAgingData.reduce((s, d) => s + (d.total_ghost || 0), 0).toLocaleString()} ghost
+            </span>
           </div>
-          <div className="flex-1 min-h-[260px]">
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart
-                data={ghostAgingData}
-                margin={{ top: 8, right: 12, left: -12, bottom: 4 }}
-                onClick={(state: any) => {
-                  const stageKey = state?.activePayload?.[0]?.payload?.stage_key;
-                  if (stageKey) handleSelectStageAndScroll(stageKey, true);
-                }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                <XAxis dataKey="short_label" tick={{ fontSize: 11, fill: '#475569' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} allowDecimals={false} />
-                <Tooltip
-                  cursor={{ fill: '#F8FAFC' }}
-                  contentStyle={{ borderRadius: 10, border: '1px solid #E2E8F0', fontSize: 12 }}
-                />
-                <Legend wrapperStyle={{ fontSize: 11, paddingTop: 6 }} />
-                <Bar
-                  dataKey="fresh_ghost"
-                  name={`${ghostDays}–${freshUpper}d (Cứu ngay)`}
-                  stackId="a"
-                  fill="#F59E0B"
-                  radius={[0, 0, 0, 0]}
-                  className="cursor-pointer"
-                />
-                <Bar
-                  dataKey="mid_ghost"
-                  name={`${freshUpper + 1}–30d (Nguy cơ)`}
-                  stackId="a"
-                  fill="#EA580C"
-                  className="cursor-pointer"
-                />
-                <Bar
-                  dataKey="cold_ghost"
-                  name=">30d (Nguội sâu)"
-                  stackId="a"
-                  fill="#E11D48"
-                  radius={[4, 4, 0, 0]}
-                  className="cursor-pointer"
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+
+          {ghostAgingData.every((d) => (d.total_ghost || 0) === 0) ? (
+            <div className="flex-1 min-h-[280px] flex items-center justify-center text-xs text-slate-400">
+              {loadingSummary ? 'Đang tải...' : 'Không có khách bị ghost trong kỳ lọc.'}
+            </div>
+          ) : (
+            <>
+              <div className="flex-1 min-h-[280px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={ghostAgingData}
+                    margin={{ top: 12, right: 12, left: -12, bottom: 4 }}
+                    maxBarSize={48}
+                    onClick={(state: any) => {
+                      const stageKey = state?.activePayload?.[0]?.payload?.stage_key;
+                      if (stageKey) handleSelectStageAndScroll(stageKey, true);
+                    }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                    <XAxis dataKey="short_label" tick={{ fontSize: 11, fill: '#475569' }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} allowDecimals={false} />
+                    <Tooltip
+                      cursor={{ fill: '#F8FAFC' }}
+                      content={({ active, payload }) => {
+                        if (!active || !payload || payload.length === 0) return null;
+                        const row = payload[0]?.payload;
+                        if (!row) return null;
+                        return (
+                          <div className="bg-white border border-slate-200 rounded-lg shadow-lg p-2.5 text-xs space-y-1 tabular-nums">
+                            <div className="font-semibold text-navy flex items-center justify-between gap-4 pb-1 border-b border-slate-100">
+                              <span>{row.stage_label}</span>
+                              <span className="font-mono">{(row.total_ghost || 0).toLocaleString()}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-4 text-slate-600">
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-amber-500" />
+                                {ghostDays}–{freshUpper}d (Cứu ngay)
+                              </span>
+                              <b className="text-navy">{(row.fresh_ghost || 0).toLocaleString()}</b>
+                            </div>
+                            {hasMidGhost && (
+                              <div className="flex items-center justify-between gap-4 text-slate-600">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className="w-2 h-2 rounded-full bg-orange-600" />
+                                  {freshUpper + 1}–30d (Nguy cơ)
+                                </span>
+                                <b className="text-navy">{(row.mid_ghost || 0).toLocaleString()}</b>
+                              </div>
+                            )}
+                            {hasColdGhost && (
+                              <div className="flex items-center justify-between gap-4 text-slate-600">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className="w-2 h-2 rounded-full bg-rose-600" />
+                                  &gt;30d (Nguội sâu)
+                                </span>
+                                <b className="text-navy">{(row.cold_ghost || 0).toLocaleString()}</b>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 11, paddingTop: 6 }} />
+                    <Bar
+                      dataKey="fresh_ghost"
+                      name={`${ghostDays}–${freshUpper}d (Cứu ngay)`}
+                      stackId="a"
+                      fill="#F59E0B"
+                      stroke="#FFFFFF"
+                      strokeWidth={1}
+                      radius={!hasMidGhost && !hasColdGhost ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                      className="cursor-pointer"
+                    />
+                    {hasMidGhost && (
+                      <Bar
+                        dataKey="mid_ghost"
+                        name={`${freshUpper + 1}–30d (Nguy cơ)`}
+                        stackId="a"
+                        fill="#EA580C"
+                        stroke="#FFFFFF"
+                        strokeWidth={1}
+                        radius={!hasColdGhost ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                        className="cursor-pointer"
+                      />
+                    )}
+                    {hasColdGhost && (
+                      <Bar
+                        dataKey="cold_ghost"
+                        name=">30d (Nguội sâu)"
+                        stackId="a"
+                        fill="#E11D48"
+                        stroke="#FFFFFF"
+                        strokeWidth={1}
+                        radius={[4, 4, 0, 0]}
+                        className="cursor-pointer"
+                      />
+                    )}
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="grid grid-cols-5 gap-1 pt-2 border-t border-slate-100 text-center tabular-nums">
+                {ghostAgingData.map((d) => (
+                  <button
+                    key={d.stage_key}
+                    type="button"
+                    onClick={() => handleSelectStageAndScroll(d.stage_key, true)}
+                    className="rounded-md py-1 hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <div className="text-[10px] text-slate-500 truncate">{d.short_label}</div>
+                    <div className="text-[11px] font-mono font-bold text-navy">{(d.total_ghost || 0).toLocaleString()}</div>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </div>
 

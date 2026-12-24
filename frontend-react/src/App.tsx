@@ -517,12 +517,13 @@ function App() {
     showAppToast('Đã đăng xuất tài khoản.', 'info');
   };
 
-  // Chỉ tải danh sách pages khi đã đăng nhập và đang ở tab có quyền cần dùng (overview hoặc remind)
+  // Chỉ tải danh sách pages khi đã đăng nhập và đang ở tab có quyền cần dùng (overview, remind hoặc conversion_funnel)
   useEffect(() => {
     if (!isAuthenticated || pagesLoadedRef.current) return;
     const allowedOverview = activeTab === 'overview' && canAccessTab(currentUser, 'overview');
     const allowedRemind = activeTab === 'remind' && canAccessTab(currentUser, 'remind');
-    if (!allowedOverview && !allowedRemind) return;
+    const allowedFunnel = activeTab === 'conversion_funnel' && canAccessTab(currentUser, 'conversion_funnel');
+    if (!allowedOverview && !allowedRemind && !allowedFunnel) return;
     let cancelled = false;
     fetchPages()
       .then((pgRes) => {
@@ -1172,7 +1173,7 @@ function App() {
                     onLogout={handleLogout}
                   />
                 ) : effectiveTab === 'conversion_funnel' && canAccessTab(currentUser, 'conversion_funnel') ? (
-                  <ConversionFunnelDashboard pagesList={pagesList} zaloPages={zaloPages} />
+                  <ConversionFunnelDashboard zaloPages={zaloPages} />
                 ) : effectiveTab === 'facebook' && canAccessTab(currentUser, 'facebook') ? (
                   <FacebookDashboard />
                 ) : effectiveTab === 'tiktok' && canAccessTab(currentUser, 'tiktok') ? (
