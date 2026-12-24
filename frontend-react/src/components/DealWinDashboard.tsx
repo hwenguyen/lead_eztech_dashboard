@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { MultiPageSelect } from './MultiPageSelect';
 import { format, subDays, startOfMonth } from 'date-fns';
 import {
   Award,
@@ -133,7 +134,11 @@ export function DealWinDashboard() {
       .then((res) => {
         if (controller.signal.aborted) return;
         setOptions(res);
-        if (selectedPage && res.pages && !res.pages.includes(selectedPage)) setSelectedPage('');
+        if (selectedPage && res.pages) {
+          const availablePages = res.pages;
+          const kept = selectedPage.split(',').map((s) => s.trim()).filter((s) => s && availablePages.includes(s));
+          if (kept.join(',') !== selectedPage) setSelectedPage(kept.join(','));
+        }
         if (selectedSource && res.sources && !res.sources.includes(selectedSource)) setSelectedSource('');
       })
       .catch((err) => {
@@ -486,18 +491,16 @@ export function DealWinDashboard() {
           </div>
 
           {/* Page Filter (Zalo Chăm Sóc) */}
-          <div className="flex flex-col gap-1 min-w-[180px]">
-            <label className="text-xs font-medium text-[#4B5563]">Page Zalo CS</label>
-            <select
-              value={selectedPage}
-              onChange={e => setSelectedPage(e.target.value)}
-              className="px-3 py-2 border border-[#E5E7EB] rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#1E5BD6]/20 focus:border-[#1E5BD6] transition-all text-[#111827] cursor-pointer font-medium"
-            >
-              <option value="">Tất cả Page ({(options.pages || []).length})</option>
-              {(options.pages || []).map(pg => (
-                <option key={pg} value={pg}>{pg}</option>
-              ))}
-            </select>
+          <div className="flex flex-col gap-1 min-w-[200px]">
+            <label htmlFor="dealwin-page-select" className="text-xs font-medium text-[#4B5563]">Page Zalo CS</label>
+            <MultiPageSelect
+              id="dealwin-page-select"
+              pagesList={options.pages || []}
+              selected={selectedPage ? selectedPage.split(',').map((s) => s.trim()).filter(Boolean) : []}
+              onChange={(next) => setSelectedPage(next.join(','))}
+              defaultLabel={`Tất cả Page (${(options.pages || []).length})`}
+              presets={[{ label: 'Tất cả Page', value: [], active: !selectedPage }]}
+            />
           </div>
 
           {/* Source Filter */}

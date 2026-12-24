@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { MultiPageSelect } from './MultiPageSelect';
 import {
   Clock,
   Search,
@@ -753,29 +754,21 @@ export function RemindLeadTable({ pagesList, zaloPages }: RemindLeadTableProps) 
           </div>
 
           <div className="flex flex-col gap-1">
-            <label htmlFor="remind-page" className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Page Nguồn Lead</label>
-            <select
+            <label htmlFor="remind-page" className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Page / Kênh</label>
+            <MultiPageSelect
               id="remind-page"
-              value={pageId}
-              onChange={e => handleFilterChange(setPageId, e.target.value)}
-              className="px-3 py-1.5 border border-slate-200/90 rounded-lg text-xs font-medium bg-white focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech transition-all text-navy cursor-pointer"
-            >
-              <option value="">Tất cả Page</option>
-              <optgroup label="Nguồn lead">
-                {pagesList
-                  .filter(pg => !zaloPages.includes(pg))
-                  .map(pg => (
-                    <option key={pg} value={pg}>{pg}</option>
-                  ))}
-              </optgroup>
-              {zaloPages.length > 0 && (
-                <optgroup label="Zalo (chăm sóc)">
-                  {zaloPages.map(pg => (
-                    <option key={pg} value={pg}>{pg}</option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
+              pagesList={pagesList}
+              zaloPages={zaloPages}
+              selected={pageId ? pageId.split(',').map((s) => s.trim()).filter(Boolean) : []}
+              onChange={(next) => handleFilterChange(setPageId, next.join(','))}
+              defaultLabel="Tất cả Page"
+              presets={[
+                { label: 'Tất cả Page', value: [], active: !pageId },
+                ...(zaloPages.length > 0
+                  ? [{ label: 'Tất cả Zalo', value: ['__all_zalo__'], active: pageId === '__all_zalo__' }]
+                  : []),
+              ]}
+            />
           </div>
 
           <div className="flex flex-col gap-1">

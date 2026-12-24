@@ -67,7 +67,15 @@ def _compute_tiktok_metrics(
     start, end = resolve_period(start_date, end_date)
     start_str = start.strftime("%Y-%m-%d %H:%M:%S")
     end_str = end.strftime("%Y-%m-%d %H:%M:%S")
-    page_key = page_id.strip() if page_id else ""
+    page_tokens = [x.strip() for x in (page_id or "").split(",") if x.strip()]
+    target_page_names: Set[str] = set()
+    target_page_ids: Set[str] = set()
+    for tok in page_tokens:
+        cname = resolve_canonical_page_name(tok, fallback=tok)
+        target_page_names.add(cname)
+        target_page_ids.add(tok)
+    target_all = sorted(target_page_names | target_page_ids)
+    page_key = "|".join(sorted(target_page_names)) if target_page_names else ""
 
     cache_key = f"{start_str}_{end_str}_{page_key}"
     now_ts = time.time()
@@ -81,23 +89,19 @@ def _compute_tiktok_metrics(
                 return cached_data
 
     # 1. Xác định phạm vi Kênh TikTok
-    target_page_name = None
-    target_page_id = None
-    if page_key:
-        target_page_name = resolve_canonical_page_name(page_key, fallback=page_key)
-        target_page_id = page_key
+    target_page_name = sorted(target_page_names)[0] if len(target_page_names) == 1 else None
+    target_page_id = sorted(target_page_ids)[0] if len(target_page_ids) == 1 else None
 
     # 2. Truy vấn Video (Post) - Bỏ qua payload JSON nặng để tiết kiệm băng thông Neon
     post_query = db.query(Post).options(defer(Post.payload)).filter(
         Post.platform == "tiktok",
         Post.inserted_at.between(start, end),
     )
-    if target_page_name or target_page_id:
+    if target_all:
         post_query = post_query.filter(
             or_(
-                Post.page_id == target_page_id,
-                Post.page_id == target_page_name,
-                Post.page_name == target_page_name,
+                Post.page_id.in_(target_all),
+                Post.page_name.in_(sorted(target_page_names)),
             )
         )
     posts: List[Post] = post_query.order_by(desc(Post.inserted_at)).all()
@@ -115,12 +119,11 @@ def _compute_tiktok_metrics(
     ).filter(
         Comment.inserted_at.between(start, end),
     )
-    if target_page_name or target_page_id:
+    if target_all:
         comment_query = comment_query.filter(
             or_(
-                Comment.page_id == target_page_id,
-                Comment.page_id == target_page_name,
-                Comment.page_name == target_page_name,
+                Comment.page_id.in_(target_all),
+                Comment.page_name.in_(sorted(target_page_names)),
             )
         )
     else:
@@ -177,13 +180,8 @@ def _compute_tiktok_metrics(
                 uid_to_posts[tt_uid].add(clean_pid)
 
     # 4. Phân loại Lead từ TikTok (qua classify_leads — đồng nhất 100% với Tổng quan & Chỉ số)
-    leads = {}
-    if target_page_name:
-        leads = classify_leads(db, start, end, page_id=target_page_name)
-    else:
-        for p_name in TIKTOK_PAGE_NAMES:
-            p_leads = classify_leads(db, start, end, page_id=p_name)
-            leads.update(p_leads)
+    lead_page_list = sorted(target_page_names) if target_page_names else TIKTOK_PAGE_NAMES
+    leads = classify_leads(db, start, end, page_id=",".join(lead_page_list))
 
     tt_leads_total = len(leads)
     tt_new_leads = sum(1 for l in leads.values() if l.is_new)
@@ -238,13 +236,11 @@ def _compute_tiktok_metrics(
     deal_query = db.query(DealWin).filter(
         DealWin.timestamp.between(start, end),
     )
-    if target_page_name or target_page_id:
+    if target_all:
         deal_query = deal_query.filter(
             or_(
-                DealWin.source_page == target_page_id,
-                DealWin.source_page == target_page_name,
-                DealWin.page_id == target_page_id,
-                DealWin.page_id == target_page_name,
+                DealWin.source_page.in_(target_all),
+                DealWin.page_id.in_(target_all),
             )
         )
     else:
@@ -412,7 +408,7 @@ def _compute_tiktok_metrics(
     deal_conv_rate = round((tt_deal_wins / tt_phone_leads * 100), 1) if tt_phone_leads > 0 else 0.0
     avg_reactions_per_post = round(total_reactions / total_posts, 1) if total_posts > 0 else 0.0
     avg_comments_per_post = round(total_comments_received / total_posts, 1) if total_posts > 0 else 0.0
-    kpi_pages = [target_page_name] if target_page_name else TIKTOK_PAGE_NAMES
+    kpi_pages = sorted(target_page_names) if target_page_names else TIKTOK_PAGE_NAMES
     lead_kpis = compute_channel_lead_kpis(db, start, end, kpi_pages, leads)
 
     result = {

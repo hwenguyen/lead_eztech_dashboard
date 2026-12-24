@@ -2968,6 +2968,72 @@ export interface ConversionFunnelBreakdownRow {
   weakest_transition: { label: string; rate: number; drop_count: number } | null;
 }
 
+export interface ConversionFunnelGhostAging {
+  stage_key: string;
+  stage_label: string;
+  fresh_ghost: number;
+  mid_ghost: number;
+  cold_ghost: number;
+  total_ghost: number;
+}
+
+export interface ConversionFunnelOutlier {
+  label: string;
+  metric_label: string;
+  value_pct: number;
+  avg_pct: number;
+  delta_pct: number;
+  count: number;
+  ghosted_count: number;
+}
+
+export interface ConversionFunnelDiagnostic {
+  id: string;
+  severity: 'high' | 'medium' | 'info';
+  title: string;
+  detail: string;
+  action_label: string;
+  filter_stage_key: string;
+  filter_only_ghosted: boolean;
+}
+
+export interface ConversionFunnelWhyInsights {
+  fresh_upper_days: number;
+  ghost_missing_phone_count: number;
+  ghost_missing_phone_pct: number;
+  ghost_unassigned_count: number;
+  ghost_unassigned_pct: number;
+  salvageable_ghost_count: number;
+  untagged_pct: number;
+  avg_overall_cr: number;
+  channel_outliers: ConversionFunnelOutlier[];
+  employee_outliers: ConversionFunnelOutlier[];
+  diagnostics: ConversionFunnelDiagnostic[];
+}
+
+export interface ConversionFunnelAiWhyResponse {
+  stage_key: string;
+  stage_label: string;
+  sample_size: number;
+  analyzed_at: string;
+  cached: boolean;
+  last_sender_stats: {
+    customer_last_count: number;
+    sale_last_count: number;
+    unknown_count: number;
+    customer_last_pct: number;
+    sale_last_pct: number;
+  };
+  summary: string;
+  root_causes: Array<{
+    reason: string;
+    share_pct: number;
+    quote: string;
+    action: string;
+  }>;
+  quick_wins: string[];
+}
+
 export interface ConversionFunnelSummaryResponse {
   start_date: string;
   end_date: string;
@@ -2995,8 +3061,10 @@ export interface ConversionFunnelSummaryResponse {
     top_ghost_stage: { key: string; label: string; ghosted_count: number } | null;
   };
   stages: ConversionFunnelStage[];
-  by_employee: ConversionFunnelBreakdownRow[];
+  ghost_aging_by_stage?: ConversionFunnelGhostAging[];
+  why_insights?: ConversionFunnelWhyInsights;
   by_channel: ConversionFunnelBreakdownRow[];
+  by_employee: ConversionFunnelBreakdownRow[];
 }
 
 export interface ConversionFunnelLeadItem {
@@ -3066,6 +3134,31 @@ export const fetchConversionFunnelLeads = async (
     skipCache: Boolean(opts?.skipCache),
     signal: opts?.signal,
   } as any);
+  return res.data;
+};
+
+export const analyzeConversionFunnelWhy = async (
+  payload: {
+    start_date: string;
+    end_date: string;
+    channel_scope?: string;
+    cohort_mode?: 'active' | 'created';
+    employee?: string;
+    ghost_days?: number;
+    stage_key?: string;
+    bypass_cache?: boolean;
+  },
+  opts?: RequestOptions
+): Promise<ConversionFunnelAiWhyResponse> => {
+  const res = await apiClient.post<ConversionFunnelAiWhyResponse>(
+    '/conversion-funnel/ai-why-insight',
+    payload,
+    {
+      timeout: 60000,
+      skipCache: true,
+      signal: opts?.signal,
+    } as any
+  );
   return res.data;
 };
 

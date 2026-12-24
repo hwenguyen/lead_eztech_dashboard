@@ -8,6 +8,7 @@ import {
   BarChart3, Briefcase, Cpu, GraduationCap, Newspaper, BookOpen, FileText, TrendingUp
 } from 'lucide-react';
 import { KpiCard } from './components/KpiCard';
+import { MultiPageSelect } from './components/MultiPageSelect';
 import { TrendChart } from './components/TrendChart';
 import { LeadTable } from './components/LeadTable';
 import { RatioChart } from './components/RatioChart';
@@ -1262,33 +1263,28 @@ function App() {
 
                       {/* Page & Employee Selectors */}
                       <div className="flex flex-wrap items-center gap-2.5 flex-1 sm:justify-end">
-                        <div className="flex items-center gap-2 min-w-[220px] flex-1 sm:flex-initial">
+                        <div className="flex items-center gap-2 min-w-[230px] flex-1 sm:flex-initial">
                           <label htmlFor="overview-page-select" className="text-[11px] font-medium text-slate-400 uppercase tracking-wider shrink-0">
                             Page
                           </label>
-                          <select
+                          <MultiPageSelect
                             id="overview-page-select"
-                            value={pageId}
-                            onChange={(e) => setPageId(e.target.value)}
-                            className="w-full px-2.5 py-1.5 border border-slate-200/90 rounded-lg text-xs font-medium bg-white hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech transition-all text-navy cursor-pointer"
-                          >
-                            <option value="">Tất cả page nguồn lead (trừ Zalo)</option>
-                            {zaloPages.length > 0 && (
-                              <option value="__all_zalo__">Tất cả kênh Zalo (gộp chung)</option>
-                            )}
-                            <optgroup label="Nguồn lead">
-                              {pagesList.filter((pg) => !zaloPages.includes(pg)).map((pg) => (
-                                <option key={pg} value={pg}>{pg}</option>
-                              ))}
-                            </optgroup>
-                            {zaloPages.length > 0 && (
-                              <optgroup label="Zalo (chăm sóc)">
-                                {zaloPages.map((pg) => (
-                                  <option key={pg} value={pg}>{pg}</option>
-                                ))}
-                              </optgroup>
-                            )}
-                          </select>
+                            className="flex-1 min-w-[200px] sm:w-[250px]"
+                            pagesList={pagesList}
+                            zaloPages={zaloPages}
+                            selected={pageId ? pageId.split(',').map((s) => s.trim()).filter(Boolean) : []}
+                            onChange={(next) => setPageId(next.join(','))}
+                            defaultLabel="Tất cả nguồn lead (trừ Zalo)"
+                            presets={[
+                              { label: 'Nguồn lead (trừ Zalo)', value: [], active: !pageId },
+                              ...(zaloPages.length > 0
+                                ? [
+                                    { label: 'Tất cả Zalo', value: ['__all_zalo__'], active: pageId === '__all_zalo__' },
+                                    { label: 'Gộp tất cả kênh', value: ['__all_with_zalo__'], active: pageId === '__all_with_zalo__' },
+                                  ]
+                                : []),
+                            ]}
+                          />
                         </div>
 
                         <div className="flex items-center gap-2 min-w-[190px] flex-1 sm:flex-initial">

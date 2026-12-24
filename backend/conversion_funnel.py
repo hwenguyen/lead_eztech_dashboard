@@ -13,6 +13,8 @@ Hai góc nhìn song song để tránh ảo số khi Sale gỡ tag cũ lúc chuy�
 - Điểm nghẽn / Ghosting (`stuck_current_count`, `ghosted_count`): khách đang dừng ở đúng chặng cao nhất (0..3) và im lặng >= ghost_days ngày.
 """
 
+import html
+import json
 import logging
 import re
 import threading
@@ -23,13 +25,14 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
 from backend.lead_metrics import normalize_text, resolve_period
 from backend.rbac_config import employee_matches_field
 from database.db import get_db
-from database.models import DealWin, DimLead, FactLeadActivity
+from database.models import DealWin, DimLead, FactLeadActivity, RawConversation
 from etl.utils import (
     KNOWN_PAGE_NAMES,
     VN_TZ,
@@ -66,10 +69,17 @@ _FUNNEL_CACHE: Dict[Tuple[str, str, str, str, Optional[str]], Tuple[float, List[
 _FUNNEL_TTL = 1800.0  # 30 phút
 _FUNNEL_MAX_KEYS = 40
 
+_AI_WHY_LOCK = threading.Lock()
+_AI_WHY_CACHE: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
+_AI_WHY_TTL = 1800.0  # 30 phút
+_AI_WHY_MAX_KEYS = 30
+
 
 def clear_conversion_funnel_cache() -> None:
     with _FUNNEL_LOCK:
         _FUNNEL_CACHE.clear()
+    with _AI_WHY_LOCK:
+        _AI_WHY_CACHE.clear()
 
 
 def _strip_vi(text: Optional[str]) -> str:
@@ -111,21 +121,46 @@ def _extract_stage_indices(
     return indices
 
 
+def _normalize_channel_scope_key(channel_scope: str) -> str:
+    tokens = [t.strip() for t in (channel_scope or "zalo_all").split(",") if t.strip()]
+    if not tokens:
+        return "zalo_all"
+    if any(t in ("all_channels", "all") for t in tokens):
+        return "all_channels"
+    if tokens == ["source_only"]:
+        return "source_only"
+    if tokens == ["zalo_all"]:
+        return "zalo_all"
+    return ",".join(sorted(set(tokens)))
+
+
 def _resolve_channel_filter(channel_scope: str):
-    clean = (channel_scope or "zalo_all").strip()
-    if clean == "zalo_all":
-        return DimLead.page_id.in_(sorted(zalo_page_keys()))
-    if clean == "source_only":
-        return DimLead.page_id.notin_(sorted(zalo_page_keys()))
-    if clean in ("all_channels", "all", ""):
+    norm_key = _normalize_channel_scope_key(channel_scope)
+    if norm_key == "all_channels":
         return None
-    canonical = resolve_canonical_page_name(clean, fallback=clean)
-    possible_pids: Set[str] = {clean, canonical}
-    for k, v in KNOWN_PAGE_NAMES.items():
-        if v == canonical or k == clean:
-            possible_pids.add(k)
-            possible_pids.add(v)
-    return DimLead.page_id.in_(list(possible_pids))
+    if norm_key == "source_only":
+        return DimLead.page_id.notin_(sorted(zalo_page_keys()))
+    if norm_key == "zalo_all":
+        return DimLead.page_id.in_(sorted(zalo_page_keys()))
+
+    tokens = [t.strip() for t in norm_key.split(",") if t.strip()]
+    zalo_keys = set(zalo_page_keys())
+    possible_pids: Set[str] = set()
+    for tok in tokens:
+        if tok == "zalo_all":
+            possible_pids.update(zalo_keys)
+            continue
+        if tok == "source_only":
+            # Khi kết hợp source_only + kênh khác, ưu tiên không giới hạn hẹp
+            continue
+        canonical = resolve_canonical_page_name(tok, fallback=tok)
+        possible_pids.add(tok)
+        possible_pids.add(canonical)
+        for k, v in KNOWN_PAGE_NAMES.items():
+            if v == canonical or k == tok:
+                possible_pids.add(k)
+                possible_pids.add(v)
+    return DimLead.page_id.in_(sorted(possible_pids)) if possible_pids else None
 
 
 def _deduplicate_and_build_records(
@@ -246,7 +281,7 @@ def _load_funnel_dataset(
     employee: Optional[str] = None,
     bypass_cache: bool = False,
 ) -> List[Dict[str, Any]]:
-    norm_scope = (channel_scope or "zalo_all").strip()
+    norm_scope = _normalize_channel_scope_key(channel_scope)
     norm_cohort = "created" if (cohort_mode or "active").strip().lower() == "created" else "active"
     cache_key = (
         start.strftime("%Y-%m-%d"),
@@ -488,6 +523,213 @@ def _build_breakdown_rows(
     return rows_out
 
 
+def _compute_ghost_aging_and_why(
+    records: List[Dict[str, Any]],
+    kpis: Dict[str, Any],
+    stages: List[Dict[str, Any]],
+    by_channel: List[Dict[str, Any]],
+    by_employee: List[Dict[str, Any]],
+    ghost_days: int,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Phân bổ tuổi ghost theo chặng & chẩn đoán định lượng nguyên nhân rụng (0 chi phí AI)."""
+    fresh_upper = max(ghost_days + 7, 14)
+    aging_buckets = [
+        {
+            "stage_key": FUNNEL_STAGES[i][0],
+            "stage_label": FUNNEL_STAGES[i][1],
+            "fresh_ghost": 0,
+            "mid_ghost": 0,
+            "cold_ghost": 0,
+            "total_ghost": 0,
+        }
+        for i in range(4)
+    ]
+
+    total_ghost = 0
+    missing_phone_ghost = 0
+    unassigned_ghost = 0
+    salvageable_ghost = 0
+
+    for r in records:
+        hi = r["highest_stage_idx"]
+        days = r["days_since_last_contact"]
+        if 0 <= hi <= 3 and days >= ghost_days:
+            total_ghost += 1
+            b = aging_buckets[hi]
+            b["total_ghost"] += 1
+            if days <= fresh_upper:
+                b["fresh_ghost"] += 1
+                salvageable_ghost += 1
+            elif days <= 30:
+                b["mid_ghost"] += 1
+            else:
+                b["cold_ghost"] += 1
+            if not (r.get("phone_number") or "").strip():
+                missing_phone_ghost += 1
+            if r.get("assigned_users") == "Chưa phân công":
+                unassigned_ghost += 1
+
+    in_funnel = int(kpis.get("total_in_funnel") or 0)
+    untagged = int(kpis.get("total_untagged") or 0)
+    untagged_pct = round(untagged / (in_funnel + untagged) * 100.0, 1) if (in_funnel + untagged) > 0 else 0.0
+    avg_overall_cr = float(kpis.get("overall_conversion_pct") or 0.0)
+
+    def _find_outliers(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        outliers: List[Dict[str, Any]] = []
+        for row in rows:
+            cnt = int(row.get("in_funnel") or 0)
+            if cnt < 5:
+                continue
+            cr = float(row.get("overall_cr_pct") or 0.0)
+            delta = round(cr - avg_overall_cr, 1)
+            wt = row.get("weakest_transition")
+            if delta < -1.0 or (wt and wt.get("rate", 100) < 35):
+                outliers.append(
+                    {
+                        "label": row["name"],
+                        "metric_label": wt["label"] if wt else "Chốt toàn phễu",
+                        "value_pct": cr,
+                        "avg_pct": avg_overall_cr,
+                        "delta_pct": delta,
+                        "count": cnt,
+                        "ghosted_count": int(row.get("ghosted_count") or 0),
+                    }
+                )
+        outliers.sort(key=lambda x: (x["delta_pct"], -x["ghosted_count"]))
+        return outliers[:3]
+
+    channel_outliers = _find_outliers(by_channel)
+    employee_outliers = _find_outliers(by_employee)
+
+    diagnostics: List[Dict[str, Any]] = []
+    if salvageable_ghost > 0:
+        top_fresh_idx = max(range(4), key=lambda i: aging_buckets[i]["fresh_ghost"])
+        top_fresh = aging_buckets[top_fresh_idx]
+        diagnostics.append(
+            {
+                "id": "salvageable_ghost",
+                "severity": "high" if salvageable_ghost >= 10 else "medium",
+                "title": f"{salvageable_ghost} khách ghost còn trong vùng cứu ngay ({ghost_days}–{fresh_upper} ngày)",
+                "detail": f"Tập trung nhiều nhất ở chặng {top_fresh['stage_label']} ({top_fresh['fresh_ghost']} khách). Nhắc lại trong giai đoạn này dễ kéo phản hồi nhất.",
+                "action_label": f"Xem {top_fresh['stage_label']}",
+                "filter_stage_key": top_fresh["stage_key"],
+                "filter_only_ghosted": True,
+            }
+        )
+
+    bd = kpis.get("biggest_dropoff")
+    if bd:
+        diagnostics.append(
+            {
+                "id": "biggest_dropoff",
+                "severity": "high",
+                "title": f"Rụng mạnh nhất ở bước {bd['from_label']} → {bd['to_label']} (-{bd['drop_off_pct']}%)",
+                "detail": f"Có {bd['drop_off_count']:,} khách chưa đi tiếp sang chặng {bd['to_label']}. Bấm phân tích AI để soi lý do khách dừng lại.",
+                "action_label": f"Lọc {bd['from_label']}",
+                "filter_stage_key": bd["from_key"],
+                "filter_only_ghosted": True,
+            }
+        )
+
+    if total_ghost > 0 and missing_phone_ghost > 0:
+        mp_pct = round(missing_phone_ghost / total_ghost * 100.0, 1)
+        if mp_pct >= 15.0:
+            diagnostics.append(
+                {
+                    "id": "missing_phone",
+                    "severity": "medium",
+                    "title": f"{mp_pct}% khách ghost chưa có SĐT ({missing_phone_ghost}/{total_ghost})",
+                    "detail": "Không có SĐT nên đội Sale không thể gọi điện hay chuyển sang Zalo khi khách ngưng phản hồi trên kênh chat.",
+                    "action_label": "Xem toàn bộ ghost",
+                    "filter_stage_key": "all",
+                    "filter_only_ghosted": True,
+                }
+            )
+
+    if total_ghost > 0 and unassigned_ghost > 0:
+        diagnostics.append(
+            {
+                "id": "unassigned_ghost",
+                "severity": "high" if unassigned_ghost >= 5 else "medium",
+                "title": f"{unassigned_ghost} khách ghost đang 'Chưa phân công'",
+                "detail": "Khách chưa có người phụ trách rõ ràng dễ bị bỏ sót khi cần follow-up.",
+                "action_label": "Xem toàn bộ ghost",
+                "filter_stage_key": "all",
+                "filter_only_ghosted": True,
+            }
+        )
+    elif untagged_pct >= 15.0 and len(diagnostics) < 4:
+        diagnostics.append(
+            {
+                "id": "untagged_gap",
+                "severity": "info",
+                "title": f"{untagged_pct}% khách chưa gắn tag CRM ({untagged:,} khách)",
+                "detail": "Độ phủ tag thấp khiến số liệu phễu có thể bỏ sót khách đang được chăm sóc thực tế.",
+                "action_label": "Rà khách chưa tag",
+                "filter_stage_key": "untagged",
+                "filter_only_ghosted": False,
+            }
+        )
+
+    if channel_outliers and len(diagnostics) < 4:
+        co = channel_outliers[0]
+        if co["delta_pct"] < -2.0:
+            diagnostics.append(
+                {
+                    "id": "channel_outlier",
+                    "severity": "medium",
+                    "title": f"Kênh '{co['label']}' thấp hơn TB {abs(co['delta_pct'])} đ%",
+                    "detail": f"Chốt toàn phễu {co['value_pct']}% so với TB {co['avg_pct']}% (tập mẫu {co['count']} khách, {co['ghosted_count']} ghost).",
+                    "action_label": "Xem khách ghost",
+                    "filter_stage_key": "all",
+                    "filter_only_ghosted": True,
+                }
+            )
+
+    why_insights = {
+        "fresh_upper_days": fresh_upper,
+        "ghost_missing_phone_count": missing_phone_ghost,
+        "ghost_missing_phone_pct": round(missing_phone_ghost / total_ghost * 100.0, 1) if total_ghost > 0 else 0.0,
+        "ghost_unassigned_count": unassigned_ghost,
+        "ghost_unassigned_pct": round(unassigned_ghost / total_ghost * 100.0, 1) if total_ghost > 0 else 0.0,
+        "salvageable_ghost_count": salvageable_ghost,
+        "untagged_pct": untagged_pct,
+        "avg_overall_cr": avg_overall_cr,
+        "channel_outliers": channel_outliers,
+        "employee_outliers": employee_outliers,
+        "diagnostics": diagnostics[:4],
+    }
+    return aging_buckets, why_insights
+
+
+class AiWhyInsightRequest(BaseModel):
+    start_date: str
+    end_date: str
+    channel_scope: str = "zalo_all"
+    cohort_mode: str = "active"
+    employee: Optional[str] = None
+    ghost_days: int = Field(default=7, ge=1, le=90)
+    stage_key: Optional[str] = None
+    bypass_cache: bool = False
+
+
+def _clean_msg_text(raw: Any) -> str:
+    txt = html.unescape(str(raw or ""))
+    txt = re.sub(r"<br\s*/?>", "\n", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
+
+
+def _is_customer_message(msg: Dict[str, Any]) -> Optional[bool]:
+    raw_role = str(msg.get("role") or "").strip().lower()
+    if raw_role in ("khách hàng", "khach hang", "customer", "user"):
+        return True
+    if raw_role in ("sale", "admin", "staff", "page", "sale/admin", "nhân viên", "nhan vien"):
+        return False
+    return None
+
+
 @router.get("/summary")
 def get_conversion_funnel_summary(
     start_date: Optional[datetime] = None,
@@ -522,26 +764,253 @@ def get_conversion_funnel_summary(
                 ]
 
         metrics = _compute_funnel_metrics(filtered_records, ghost_days)
-        by_employee = _build_breakdown_rows(all_records if not employee else filtered_records, ghost_days, "employee")
         by_channel = _build_breakdown_rows(filtered_records, ghost_days, "channel")
+        by_employee = _build_breakdown_rows(all_records if not employee else filtered_records, ghost_days, "employee")
+        ghost_aging_by_stage, why_insights = _compute_ghost_aging_and_why(
+            filtered_records, metrics["kpis"], metrics["stages"], by_channel, by_employee, ghost_days
+        )
 
         return {
             "start_date": start.strftime("%Y-%m-%d"),
             "end_date": end.strftime("%Y-%m-%d"),
-            "channel_scope": channel_scope,
+            "channel_scope": _normalize_channel_scope_key(channel_scope),
             "cohort_mode": "created" if cohort_mode == "created" else "active",
             "ghost_days": ghost_days,
             "employees": employees,
             "untagged_count": metrics["kpis"]["total_untagged"],
             **metrics,
-            "by_employee": by_employee,
+            "ghost_aging_by_stage": ghost_aging_by_stage,
+            "why_insights": why_insights,
             "by_channel": by_channel,
+            "by_employee": by_employee,
         }
     except HTTPException:
         raise
     except Exception as exc:
         logger.exception(f"conversion_funnel summary failed: {exc}")
         raise HTTPException(status_code=500, detail=f"Lỗi tải phễu chuyển đổi: {str(exc)[:180]}")
+
+
+@router.post("/ai-why-insight")
+def analyze_conversion_funnel_why(
+    req: AiWhyInsightRequest,
+    db: Session = Depends(get_db),
+):
+    """Phân tích AI nguyên nhân gốc khiến khách rụng/ghost ở 1 chặng cụ thể (cache RAM 30 phút, tối đa 18 mẫu)."""
+    try:
+        from backend.ai_rag import _mask_phone_numbers, _parse_json_dict, call_gemini_generate, get_gemini_api_key
+
+        start_dt = datetime.strptime(req.start_date[:10], "%Y-%m-%d")
+        end_dt = datetime.strptime(req.end_date[:10], "%Y-%m-%d")
+        start, end = resolve_period(start_dt, end_dt)
+        norm_scope = _normalize_channel_scope_key(req.channel_scope)
+        norm_cohort = "created" if (req.cohort_mode or "active").strip().lower() == "created" else "active"
+        emp_key = req.employee.strip() if req.employee and req.employee.strip() else ""
+
+        records = _load_funnel_dataset(
+            db, start, end, norm_scope, norm_cohort, employee=emp_key or None, bypass_cache=False
+        )
+        metrics = _compute_funnel_metrics(records, req.ghost_days)
+
+        resolved_stage_key = (req.stage_key or "").strip()
+        if resolved_stage_key not in STAGE_KEY_TO_IDX or resolved_stage_key == "da_la_hoc_vien":
+            bd = metrics["kpis"].get("biggest_dropoff")
+            tg = metrics["kpis"].get("top_ghost_stage")
+            if bd and bd.get("from_key") in STAGE_KEY_TO_IDX:
+                resolved_stage_key = bd["from_key"]
+            elif tg and tg.get("key") in STAGE_KEY_TO_IDX:
+                resolved_stage_key = tg["key"]
+            else:
+                resolved_stage_key = "da_gui_tt"
+
+        stage_label = STAGE_KEY_TO_LABEL.get(resolved_stage_key, resolved_stage_key)
+        cache_key = (
+            start.strftime("%Y-%m-%d"),
+            end.strftime("%Y-%m-%d"),
+            norm_scope,
+            norm_cohort,
+            normalize_text(emp_key),
+            req.ghost_days,
+            resolved_stage_key,
+        )
+
+        now_ts = time.time()
+        if not req.bypass_cache:
+            with _AI_WHY_LOCK:
+                cached = _AI_WHY_CACHE.get(cache_key)
+                if cached and (now_ts - cached[0]) < _AI_WHY_TTL:
+                    return {**cached[1], "cached": True}
+
+        # Chọn tối đa 18 khách đang bị ghost/kẹt tại chặng mục tiêu, ưu tiên mới ghost nhất để hội thoại sát thực tế
+        candidates = [
+            r for r in records
+            if r["stage_key"] == resolved_stage_key and r["days_since_last_contact"] >= req.ghost_days
+        ]
+        if len(candidates) < 5:
+            candidates = [r for r in records if r["stage_key"] == resolved_stage_key]
+        candidates.sort(key=lambda x: x["days_since_last_contact"])
+        sample_recs = candidates[:18]
+        conv_ids = [r["conversation_id"] for r in sample_recs if r.get("conversation_id")]
+
+        # CHỈ kéo payload["messages"] (tuyệt đối không kéo full RawConversation.payload để giữ thấp Neon Egress)
+        raw_msgs_map: Dict[str, Any] = {}
+        if conv_ids:
+            q_rows = (
+                db.query(
+                    RawConversation.conversation_id,
+                    RawConversation.payload["messages"].label("messages"),
+                )
+                .filter(RawConversation.conversation_id.in_(conv_ids))
+                .all()
+            )
+            for cid, msgs_val in q_rows:
+                raw_msgs_map[cid] = msgs_val
+
+        cust_last = 0
+        sale_last = 0
+        unknown_last = 0
+        transcript_blocks: List[str] = []
+
+        for idx, rec in enumerate(sample_recs, start=1):
+            msgs = raw_msgs_map.get(rec["conversation_id"])
+            if isinstance(msgs, str):
+                try:
+                    msgs = json.loads(msgs)
+                except Exception:
+                    msgs = []
+            if not isinstance(msgs, list) or not msgs:
+                continue
+            valid_msgs = sorted(
+                [m for m in msgs if isinstance(m, dict)],
+                key=lambda m: str(m.get("inserted_at") or m.get("created_at") or ""),
+            )
+            if not valid_msgs:
+                continue
+
+            is_cust = _is_customer_message(valid_msgs[-1])
+            if is_cust is True:
+                cust_last += 1
+            elif is_cust is False:
+                sale_last += 1
+            else:
+                unknown_last += 1
+
+            tail = valid_msgs[-7:]
+            lines: List[str] = []
+            for m in tail:
+                txt = _clean_msg_text(m.get("message") or m.get("original_message"))
+                if not txt:
+                    txt = "[Gửi ảnh/file]"
+                txt = _mask_phone_numbers(txt)[:220]
+                role_lbl = "Khách" if _is_customer_message(m) else "Sale"
+                lines.append(f"  {role_lbl}: {txt}")
+
+            transcript_blocks.append(
+                f"Ca #{idx} ({rec['page_name']} | Im lặng {rec['days_since_last_contact']}d):\n" + "\n".join(lines)
+            )
+
+        analyzed_n = len(transcript_blocks)
+        denom = max(1, cust_last + sale_last)
+        last_sender_stats = {
+            "customer_last_count": cust_last,
+            "sale_last_count": sale_last,
+            "unknown_count": unknown_last,
+            "customer_last_pct": round(cust_last / denom * 100.0, 1) if (cust_last + sale_last) > 0 else 0.0,
+            "sale_last_pct": round(sale_last / denom * 100.0, 1) if (cust_last + sale_last) > 0 else 0.0,
+        }
+
+        analyzed_at = datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M")
+        if analyzed_n < 3:
+            res_small = {
+                "stage_key": resolved_stage_key,
+                "stage_label": stage_label,
+                "sample_size": analyzed_n,
+                "analyzed_at": analyzed_at,
+                "cached": False,
+                "last_sender_stats": last_sender_stats,
+                "summary": f"Hiện chỉ tìm thấy {analyzed_n} hội thoại có tin nhắn lưu ở chặng '{stage_label}' trong phạm vi lọc này — chưa đủ mẫu (tối thiểu 3) để AI kết luận nguyên nhân.",
+                "root_causes": [],
+                "quick_wins": [],
+            }
+            return res_small
+
+        system_prompt = (
+            "Bạn là Chuyên gia Chẩn đoán Chuyển đổi CRM cho EzTech Việt Nam (khóa học Data/Power BI/Excel cho Kế toán - Tài chính). "
+            "Hãy đọc các đoạn chat mẫu bị chững lại/ghost và chỉ ra nguyên nhân gốc thực tế vì sao khách chưa đi tiếp. "
+            "CHỈ trả về duy nhất 1 JSON hợp lệ (không markdown) theo schema:\n"
+            "{\n"
+            '  "summary": "1-2 câu súc tích chỉ rõ nút thắt lớn nhất tại chặng này",\n'
+            '  "root_causes": [\n'
+            '    {\n'
+            '      "reason": "Tên rào cản ngắn gọn (VD: Chưa rõ giá trị / Ngại học phí / Sale gửi quá dài)",\n'
+            '      "share_pct": 35,\n'
+            '      "quote": "Trích dẫn ngắn nguyên văn từ khách hoặc Sale (không để SĐT)",\n'
+            '      "action": "Hành động cụ thể đội Sale nên sửa ngay"\n'
+            '    }\n'
+            "  ],\n"
+            '  "quick_wins": ["1 câu ngắn gọn nên làm ngay hôm nay", "1 câu ngắn gọn tiếp theo"]\n'
+            "}\n"
+            "Yêu cầu: trả tối đa 4 root_causes sắp theo share_pct giảm dần (tổng ~100%). Không bịa dữ kiện ngoài transcript."
+        )
+
+        user_prompt = (
+            f"Chặng phân tích: {stage_label} (ngưỡng ghost >= {req.ghost_days} ngày, mẫu {analyzed_n} hội thoại).\n"
+            f"Thống kê tin nhắn cuối: Khách nhắn cuối {cust_last} ca ({last_sender_stats['customer_last_pct']}%), "
+            f"Sale nhắn cuối {sale_last} ca ({last_sender_stats['sale_last_pct']}%).\n\n"
+            + "\n\n".join(transcript_blocks)[:15000]
+        )
+
+        api_key = get_gemini_api_key(db)
+        raw_reply, _, _ = call_gemini_generate(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            history=[],
+            api_key=api_key,
+            temperature=0.25,
+            json_mode=True,
+            timeout_sec=35,
+        )
+        parsed = _parse_json_dict(raw_reply)
+        raw_causes = parsed.get("root_causes") if isinstance(parsed.get("root_causes"), list) else []
+        root_causes = [
+            {
+                "reason": str(c.get("reason") or "Chưa phân loại").strip(),
+                "share_pct": int(max(0, min(100, float(c.get("share_pct") or 0)))) if str(c.get("share_pct") or "").replace(".", "", 1).isdigit() else 0,
+                "quote": _mask_phone_numbers(str(c.get("quote") or "").strip())[:220],
+                "action": str(c.get("action") or "").strip()[:260],
+            }
+            for c in raw_causes[:4]
+            if isinstance(c, dict)
+        ]
+        quick_wins = [str(w).strip()[:200] for w in (parsed.get("quick_wins") or [])[:3] if str(w).strip()]
+
+        result = {
+            "stage_key": resolved_stage_key,
+            "stage_label": stage_label,
+            "sample_size": analyzed_n,
+            "analyzed_at": analyzed_at,
+            "cached": False,
+            "last_sender_stats": last_sender_stats,
+            "summary": str(parsed.get("summary") or "Đã phân tích xong các hội thoại mẫu.").strip(),
+            "root_causes": root_causes,
+            "quick_wins": quick_wins,
+        }
+
+        with _AI_WHY_LOCK:
+            if len(_AI_WHY_CACHE) >= _AI_WHY_MAX_KEYS:
+                expired = [k for k, (t, _) in _AI_WHY_CACHE.items() if now_ts - t >= _AI_WHY_TTL]
+                for k in expired:
+                    _AI_WHY_CACHE.pop(k, None)
+                if len(_AI_WHY_CACHE) >= _AI_WHY_MAX_KEYS:
+                    _AI_WHY_CACHE.pop(next(iter(_AI_WHY_CACHE)), None)
+            _AI_WHY_CACHE[cache_key] = (now_ts, result)
+
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception(f"conversion_funnel ai-why-insight failed: {exc}")
+        raise HTTPException(status_code=500, detail=f"Lỗi phân tích nguyên nhân AI: {str(exc)[:180]}")
 
 
 @router.get("/leads")

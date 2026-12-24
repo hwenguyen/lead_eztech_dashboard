@@ -1040,14 +1040,15 @@ def get_remind_leads(
     possible_pids = None
     page_cache_key = "all"
     if page_id and page_id.strip():
-        clean_pid = page_id.strip()
-        canonical_name = resolve_canonical_page_name(clean_pid, fallback=clean_pid)
-        possible_pids = {clean_pid, canonical_name}
-        for k, v in KNOWN_PAGE_NAMES.items():
-            if v == canonical_name or k == clean_pid:
-                possible_pids.add(k)
-                possible_pids.add(v)
-        page_cache_key = canonical_name
+        from backend.lead_metrics import expand_page_ids
+        pk, expanded = expand_page_ids(page_id)
+        if pk == "zalo_all" or expanded:
+            possible_pids = expanded
+            page_cache_key = pk
+        elif pk == "source_only":
+            from etl.utils import zalo_page_keys
+            possible_pids = None
+            page_cache_key = "source_only"
 
     emp_scope_key = normalize_text(employee) if (is_personal and employee and employee.strip()) else "all"
     remind_cache_key = f"{clean_tag or 'all'}|{page_cache_key}|{emp_scope_key}"
@@ -1653,15 +1654,21 @@ def get_deals_options(
 def _apply_deal_source_filter(filters_or_query, source_page: Optional[str], is_query: bool = False):
     if not source_page or not source_page.strip():
         return filters_or_query
-    val = source_page.strip()
-    if val == DEFAULT_SOURCE_PAGE:
-        cond = or_(
+    vals = [x.strip() for x in source_page.split(",") if x.strip()]
+    if not vals:
+        return filters_or_query
+    has_default = DEFAULT_SOURCE_PAGE in vals
+    other_vals = [v for v in vals if v != DEFAULT_SOURCE_PAGE]
+    conds = []
+    if has_default:
+        conds.extend([
             DealWin.source_page == DEFAULT_SOURCE_PAGE,
             DealWin.source_page.is_(None),
             func.trim(DealWin.source_page) == "",
-        )
-    else:
-        cond = DealWin.source_page == val
+        ])
+    if other_vals:
+        conds.append(DealWin.source_page.in_(other_vals) if len(other_vals) > 1 else (DealWin.source_page == other_vals[0]))
+    cond = or_(*conds) if len(conds) > 1 else conds[0]
     if is_query:
         return filters_or_query.filter(cond)
     filters_or_query.append(cond)
@@ -1683,7 +1690,10 @@ def get_deals_summary(
     is_personal = get_module_scope(current_user, "deals") == "personal"
     sales_person = resolve_scoped_employee(current_user, "deals", sales_person)
     start, end = resolve_period(start_date, end_date)
-    cache_key = f"deals_summary_{start}_{end}_{sales_person}_{page_id}_{source_page}_{only_student}_{'p' if is_personal else 'a'}"
+    page_ids = [x.strip() for x in (page_id or "").split(",") if x.strip()]
+    page_cache_key = "|".join(sorted(page_ids)) if page_ids else ""
+    src_cache_key = "|".join(sorted(x.strip() for x in (source_page or "").split(",") if x.strip()))
+    cache_key = f"deals_summary_{start}_{end}_{sales_person}_{page_cache_key}_{src_cache_key}_{only_student}_{'p' if is_personal else 'a'}"
 
     with _DEAL_CACHE_LOCK:
         if cache_key in _DEAL_CACHE:
@@ -1696,8 +1706,8 @@ def get_deals_summary(
         filters.append(DealWin.is_student == True)
     if sales_person and sales_person.strip():
         filters.append(DealWin.care_by.ilike(f"%{sales_person.strip()}%"))
-    if page_id and page_id.strip():
-        filters.append(DealWin.page_id == page_id.strip())
+    if page_ids:
+        filters.append(DealWin.page_id.in_(page_ids) if len(page_ids) > 1 else (DealWin.page_id == page_ids[0]))
     _apply_deal_source_filter(filters, source_page, is_query=False)
 
     # 1. Total deals count
@@ -1705,10 +1715,10 @@ def get_deals_summary(
 
     # 2. Total phones collected in period (SĐT thu về trong kỳ) & Tỷ lệ Convert
     lead_page_filter = None
-    if page_id and page_id.strip():
-        lead_page_filter = page_id.strip()
+    if page_ids:
+        lead_page_filter = ",".join(sorted(page_ids))
     elif source_page and source_page.strip() and source_page.strip() != DEFAULT_SOURCE_PAGE:
-        lead_page_filter = source_page.strip()
+        lead_page_filter = ",".join(sorted(x.strip() for x in source_page.split(",") if x.strip() and x.strip() != DEFAULT_SOURCE_PAGE)) or None
     leads = classify_leads(db, start, end, page_id=lead_page_filter)
     if sales_person and sales_person.strip():
         target_norm = normalize_text(sales_person)
@@ -1782,7 +1792,10 @@ def get_deals_list(
     sales_person = resolve_scoped_employee(current_user, "deals", sales_person)
     start, end = resolve_period(start_date, end_date)
 
-    list_cache_key = f"deals_list_{start}_{end}_{sales_person}_{page_id}_{source_page}_{search or ''}_{only_student}_{page}_{size}"
+    page_ids = [x.strip() for x in (page_id or "").split(",") if x.strip()]
+    page_cache_key = "|".join(sorted(page_ids)) if page_ids else ""
+    src_cache_key = "|".join(sorted(x.strip() for x in (source_page or "").split(",") if x.strip()))
+    list_cache_key = f"deals_list_{start}_{end}_{sales_person}_{page_cache_key}_{src_cache_key}_{search or ''}_{only_student}_{page}_{size}"
     with _DEAL_CACHE_LOCK:
         if list_cache_key in _DEAL_CACHE:
             ts, val = _DEAL_CACHE[list_cache_key]
@@ -1797,8 +1810,8 @@ def get_deals_list(
     if sales_person and sales_person.strip():
         query = query.filter(DealWin.care_by.ilike(f"%{sales_person.strip()}%"))
 
-    if page_id and page_id.strip():
-        query = query.filter(DealWin.page_id == page_id.strip())
+    if page_ids:
+        query = query.filter(DealWin.page_id.in_(page_ids) if len(page_ids) > 1 else (DealWin.page_id == page_ids[0]))
 
     query = _apply_deal_source_filter(query, source_page, is_query=True)
 

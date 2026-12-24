@@ -110,26 +110,56 @@ def resolve_period(start_date: Optional[datetime], end_date: Optional[datetime])
     return start, end
 
 
+def expand_page_ids(page_id: Optional[str]) -> Tuple[str, Optional[Set[str]]]:
+    """Chuẩn hóa bộ lọc 1 hoặc nhiều page (ngăn cách bằng dấu phẩy).
+    Trả về (cache_key_đã_sắp_xếp, tập_page_id_mở_rộng | None nếu là source_only hoặc all_with_zalo).
+    """
+    tokens = split_csv(page_id)
+    if not tokens:
+        return "source_only", None
+    if "__all_with_zalo__" in tokens:
+        return "all_with_zalo", None
+
+    possible_pids: Set[str] = set()
+    canonical_tokens: Set[str] = set()
+    zalo_keys = set(zalo_page_keys())
+
+    for raw in tokens:
+        if raw == "__all_zalo__":
+            possible_pids.update(zalo_keys)
+            canonical_tokens.add("zalo_all")
+            continue
+        if raw == "__source_only__":
+            # Caller handles exclusion if sole sentinel; keep explicit marker
+            canonical_tokens.add("source_only")
+            continue
+        canonical_name = resolve_canonical_page_name(raw, fallback=raw)
+        canonical_tokens.add(canonical_name)
+        possible_pids.add(raw)
+        possible_pids.add(canonical_name)
+        for k, v in KNOWN_PAGE_NAMES.items():
+            if v == canonical_name or k == raw:
+                possible_pids.add(k)
+                possible_pids.add(v)
+
+    if canonical_tokens == {"source_only"}:
+        return "source_only", None
+    cache_key = "|".join(sorted(canonical_tokens))
+    return cache_key, possible_pids
+
+
 def _page_scope(page_id: Optional[str]):
-    """Điều kiện lọc theo page.
+    """Điều kiện lọc theo 1 hoặc nhiều page (ngăn cách bằng dấu phẩy).
     - Không chọn page → mọi page trừ Zalo.
     - '__all_zalo__' → gộp chung toàn bộ các page Zalo chăm sóc.
     - '__all_with_zalo__' → toàn bộ page nguồn + Zalo (vẫn loại bỏ nhóm chat pzl_g_).
     """
-    if not page_id:
+    cache_key, possible_pids = expand_page_ids(page_id)
+    if cache_key == "source_only":
         return DimLead.page_id.notin_(sorted(zalo_page_keys()))
-    clean_pid = page_id.strip()
-    if clean_pid == "__all_zalo__":
-        return DimLead.page_id.in_(sorted(zalo_page_keys()))
-    if clean_pid == "__all_with_zalo__":
+    if cache_key == "all_with_zalo":
         return true()
-    canonical_name = resolve_canonical_page_name(clean_pid, fallback=clean_pid)
-    possible_pids = {clean_pid, canonical_name}
-    for k, v in KNOWN_PAGE_NAMES.items():
-        if v == canonical_name or k == clean_pid:
-            possible_pids.add(k)
-            possible_pids.add(v)
-    return DimLead.page_id.in_(list(possible_pids))
+    return DimLead.page_id.in_(sorted(possible_pids or set()))
 
 
 def _phone_owner_ids(db: Session, start: datetime, end: datetime, scope) -> Set[int]:
@@ -182,7 +212,7 @@ def classify_leads(
     Bỏ qua hoàn toàn các nhóm chat Zalo (tiền tố pzl_g_)."""
     start_day, end_day = start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
     start_str, end_str = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime("%Y-%m-%d %H:%M:%S")
-    page_key = page_id.strip() if page_id else None
+    page_key, _ = expand_page_ids(page_id)
     emp_key = employee.strip() if employee else None
     cache_key = (start_str, end_str, page_key, emp_key)
     period_key = (start_str, end_str, page_key)

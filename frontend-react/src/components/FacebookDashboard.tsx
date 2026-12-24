@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { MultiPageSelect } from './MultiPageSelect';
 import { format, subDays, startOfMonth } from 'date-fns';
 import {
   Facebook,
@@ -332,23 +333,19 @@ export function FacebookDashboard() {
 
         {/* Chọn Fanpage & Làm mới */}
         <div className="flex flex-wrap items-center gap-2.5 flex-1 sm:justify-end">
-          <div className="flex items-center gap-2 min-w-[220px] flex-1 sm:flex-initial">
+          <div className="flex items-center gap-2 min-w-[230px] flex-1 sm:flex-initial">
             <label htmlFor="fb-page-select" className="text-[11px] font-medium text-slate-400 uppercase tracking-wider shrink-0">
               Trang
             </label>
-            <select
+            <MultiPageSelect
               id="fb-page-select"
-              value={pageId}
-              onChange={e => setPageId(e.target.value)}
-              className="w-full px-2.5 py-1.5 border border-slate-200/90 rounded-lg text-xs font-medium bg-white hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech transition-all text-navy cursor-pointer min-w-[200px] max-w-[300px]"
-            >
-              <option value="">Tất cả Fanpage Facebook</option>
-              {pagesList.map(p => (
-                <option key={p.id} value={p.name}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              className="flex-1 min-w-[200px] sm:w-[260px]"
+              pagesList={pagesList.map((p) => p.name)}
+              selected={pageId ? pageId.split(',').map((s) => s.trim()).filter(Boolean) : []}
+              onChange={(next) => setPageId(next.join(','))}
+              defaultLabel="Tất cả Fanpage Facebook"
+              presets={[{ label: 'Tất cả Fanpage', value: [], active: !pageId }]}
+            />
           </div>
 
           <button
