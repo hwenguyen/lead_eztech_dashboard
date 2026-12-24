@@ -2992,6 +2992,12 @@ export interface ConversionFunnelStageTransition {
     count: number;
     rate_pct: number;
   }>;
+  cumulative_targets?: Array<{
+    to_key: string;
+    to_label: string;
+    count: number;
+    rate_pct: number;
+  }>;
 }
 
 export interface ConversionFunnelTagTrendPoint {

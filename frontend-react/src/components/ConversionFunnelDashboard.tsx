@@ -727,7 +727,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                       <div className="ml-2 sm:ml-6 p-3 rounded-lg bg-slate-50/90 border border-slate-200/80 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="font-semibold text-navy tabular-nums">
-                            Từ <span className="text-eztech">{st.label}</span> ({tr.base_count.toLocaleString()} khách) sang các tag sau:
+                            Từ <span className="text-eztech">{st.label}</span> ({tr.base_count.toLocaleString()} khách)
                           </span>
                           <button
                             type="button"
@@ -737,22 +737,49 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                             Xem danh sách dưới →
                           </button>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
-                          {tr.targets.map((tgt) => (
-                            <span
-                              key={tgt.to_key}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-slate-200 text-[11px] text-slate-700"
-                            >
-                              <ArrowRight className="w-3 h-3 text-slate-400" />
-                              <span className="font-medium">{tgt.to_label}:</span>
-                              <b className="text-navy">{tgt.rate_pct}%</b>
-                              <span className="text-slate-400">({tgt.count.toLocaleString()})</span>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[10.5px] font-semibold text-slate-500">
+                            Nhảy thẳng sang tag tiếp theo (tổng 100%)
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                            {tr.targets.map((tgt) => (
+                              <span
+                                key={`direct-${tgt.to_key}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-slate-200 text-[11px] text-slate-700"
+                              >
+                                <ArrowRight className="w-3 h-3 text-slate-400" />
+                                <span className="font-medium">{tgt.to_label}:</span>
+                                <b className="text-navy">{tgt.rate_pct}%</b>
+                                <span className="text-slate-400">({tgt.count.toLocaleString()})</span>
+                              </span>
+                            ))}
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 border border-rose-200/80 text-[11px] text-rose-700">
+                              Dừng tại đây: <b>{tr.stuck_pct}%</b> ({tr.stuck_count.toLocaleString()} · {tr.ghosted_count.toLocaleString()} ghost)
                             </span>
-                          ))}
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 border border-rose-200/80 text-[11px] text-rose-700">
-                            Dừng tại đây: <b>{tr.stuck_pct}%</b> ({tr.stuck_count.toLocaleString()} · {tr.ghosted_count.toLocaleString()} ghost)
-                          </span>
+                          </div>
                         </div>
+
+                        {tr.cumulative_targets && tr.cumulative_targets.length > 0 && (
+                          <div className="space-y-1.5 pt-2 border-t border-slate-200/70">
+                            <div className="text-[10.5px] font-semibold text-slate-500">
+                              Tỷ lệ theo chặng (lũy kế đạt được)
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                              {tr.cumulative_targets.map((tgt) => (
+                                <span
+                                  key={`cum-${tgt.to_key}`}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-eztech-light/50 border border-eztech-border/70 text-[11px] text-slate-700"
+                                >
+                                  <ArrowRight className="w-3 h-3 text-eztech/70" />
+                                  <span className="font-medium">{tgt.to_label}:</span>
+                                  <b className="text-eztech">{tgt.rate_pct}%</b>
+                                  <span className="text-slate-500">({tgt.count.toLocaleString()})</span>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })()}

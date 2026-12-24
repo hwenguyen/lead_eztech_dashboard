@@ -909,7 +909,7 @@ def _is_customer_message(msg: Dict[str, Any]) -> Optional[bool]:
 
 
 def _compute_stage_transitions(records: List[Dict[str, Any]], ghost_days: int) -> Dict[str, Dict[str, Any]]:
-    """Tính tỷ lệ chuyển sang từng chặng phía sau cho mỗi chặng nguồn (kể cả nhánh Remind)."""
+    """Tính tỷ lệ chuyển trực tiếp (không trùng lặp, tổng = 100%) sang tag tiếp theo ngay sau chặng nguồn."""
     def _reached(r: Dict[str, Any], idx: int) -> bool:
         hi = int(r.get("highest_stage_idx", -1))
         if hi < 0:
@@ -923,14 +923,32 @@ def _compute_stage_transitions(records: List[Dict[str, Any]], ghost_days: int) -
         src_key = FUNNEL_STAGES[src_idx][0]
         src_recs = [r for r in records if _reached(r, src_idx)]
         base_cnt = len(src_recs)
-        stuck_cnt = sum(1 for r in src_recs if int(r.get("highest_stage_idx", -1)) == src_idx)
-        ghost_cnt = sum(
-            1 for r in src_recs
-            if int(r.get("highest_stage_idx", -1)) == src_idx and r.get("days_since_last_contact", 0) >= ghost_days
-        )
+        direct_counts: Dict[int, int] = {dst_idx: 0 for dst_idx in range(src_idx + 1, len(FUNNEL_STAGES))}
+        stuck_cnt = 0
+        ghost_cnt = 0
+
+        for r in src_recs:
+            ever = _record_ever_set(r)
+            hi = int(r.get("highest_stage_idx", -1))
+            # Lấy tag nhỏ nhất lớn hơn src_idx mà khách thực sự đã đi qua (bước tiếp theo trực tiếp)
+            later = sorted(k for k in ever if k > src_idx)
+            if later:
+                next_idx = later[0]
+                if next_idx in direct_counts:
+                    direct_counts[next_idx] += 1
+            elif hi > src_idx:
+                # Fallback phòng hờ khi ever_indices thiếu nhưng highest_stage_idx lớn hơn
+                direct_counts[hi] += 1
+            else:
+                stuck_cnt += 1
+                if r.get("days_since_last_contact", 0) >= ghost_days:
+                    ghost_cnt += 1
+
         targets: List[Dict[str, Any]] = []
+        cumulative_targets: List[Dict[str, Any]] = []
         for dst_idx in range(src_idx + 1, len(FUNNEL_STAGES)):
-            cnt = sum(1 for r in src_recs if _reached(r, dst_idx))
+            cnt = direct_counts[dst_idx]
+            cum_cnt = sum(1 for r in src_recs if _reached(r, dst_idx))
             targets.append(
                 {
                     "to_key": FUNNEL_STAGES[dst_idx][0],
@@ -939,12 +957,21 @@ def _compute_stage_transitions(records: List[Dict[str, Any]], ghost_days: int) -
                     "rate_pct": round(cnt / base_cnt * 100.0, 1) if base_cnt > 0 else 0.0,
                 }
             )
+            cumulative_targets.append(
+                {
+                    "to_key": FUNNEL_STAGES[dst_idx][0],
+                    "to_label": FUNNEL_STAGES[dst_idx][1],
+                    "count": cum_cnt,
+                    "rate_pct": round(cum_cnt / base_cnt * 100.0, 1) if base_cnt > 0 else 0.0,
+                }
+            )
         out[src_key] = {
             "base_count": base_cnt,
             "stuck_count": stuck_cnt,
             "stuck_pct": round(stuck_cnt / base_cnt * 100.0, 1) if base_cnt > 0 else 0.0,
             "ghosted_count": ghost_cnt,
             "targets": targets,
+            "cumulative_targets": cumulative_targets,
         }
     return out
 
