@@ -19,6 +19,8 @@ import {
   ResponsiveContainer,
   BarChart,
   Bar,
+  LineChart,
+  Line,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -47,13 +49,14 @@ interface ConversionFunnelDashboardProps {
   zaloPages: string[];
 }
 
-// Cohesive Navy → EzTech Blue tonal progression (emerald reserved strictly for completed conversion)
-const STAGE_BAR_HEX = ['#0A1F44', '#163A7A', '#1E5BD6', '#4F7BE8', '#059669'];
+// Cohesive Navy → EzTech Blue tonal progression (amber for optional Remind branch, emerald for won)
+const STAGE_BAR_HEX = ['#0A1F44', '#163A7A', '#D97706', '#1E5BD6', '#4F7BE8', '#059669'];
 
 const STAGE_BADGE_COLORS: Record<string, string> = {
   co_thong_tin: 'bg-slate-100 text-slate-700 border-slate-200',
   da_gui_tt: 'bg-blue-50 text-blue-700 border-blue-200',
-  remind_qts: 'bg-sky-50 text-sky-700 border-sky-200',
+  remind: 'bg-amber-50 text-amber-800 border-amber-200',
+  quan_tam_sau: 'bg-sky-50 text-sky-700 border-sky-200',
   dong_y_hoc: 'bg-indigo-50 text-indigo-700 border-indigo-200',
   da_la_hoc_vien: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   untagged: 'bg-slate-50 text-slate-500 border-slate-200',
@@ -61,9 +64,10 @@ const STAGE_BADGE_COLORS: Record<string, string> = {
 
 const SHORT_STAGE_LABELS: Record<string, string> = {
   co_thong_tin: 'Có TT',
-  da_gui_tt: 'Đã gửi TT',
-  remind_qts: 'Remind/QTS',
-  dong_y_hoc: 'Đồng ý học',
+  da_gui_tt: 'Gửi TT',
+  remind: 'Remind',
+  quan_tam_sau: 'QTS',
+  dong_y_hoc: 'Đồng ý',
 };
 
 const getRateTextClass = (rate: number | null | undefined) => {
@@ -72,6 +76,15 @@ const getRateTextClass = (rate: number | null | undefined) => {
   if (rate >= 25) return 'text-amber-800 bg-amber-50/80 border-amber-200/80';
   return 'text-rose-700 bg-rose-50/80 border-rose-200/80';
 };
+
+const TAG_TREND_SERIES: Array<{ key: 'co_thong_tin' | 'da_gui_tt' | 'remind' | 'quan_tam_sau' | 'dong_y_hoc' | 'da_la_hoc_vien'; label: string; color: string; dashed?: boolean }> = [
+  { key: 'co_thong_tin', label: 'Có thông tin', color: '#0A1F44' },
+  { key: 'da_gui_tt', label: 'Đã gửi TT', color: '#1E5BD6' },
+  { key: 'remind', label: 'Remind', color: '#D97706', dashed: true },
+  { key: 'quan_tam_sau', label: 'Quan tâm sâu', color: '#0284C7' },
+  { key: 'dong_y_hoc', label: 'Đồng ý học', color: '#4F46E5' },
+  { key: 'da_la_hoc_vien', label: 'Đã là học viên', color: '#059669' },
+];
 
 const SEVERITY_DOT: Record<string, string> = {
   high: 'bg-rose-500',
@@ -99,6 +112,23 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
 
   // Breakdown order: Page/Kênh FIRST -> Nhân viên SECOND
   const [breakdownTab, setBreakdownTab] = useState<'channel' | 'employee'>('channel');
+
+  // Tag trend visibility toggles
+  const [visibleTrendTags, setVisibleTrendTags] = useState<Set<string>>(
+    () => new Set(TAG_TREND_SERIES.map((s) => s.key))
+  );
+
+  const toggleTrendTag = (key: string) => {
+    setVisibleTrendTags((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        if (next.size > 1) next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  };
 
   // AI Root-cause state
   const [aiStageKey, setAiStageKey] = useState<string>('');
@@ -151,7 +181,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         if (signal?.aborted) return;
         setSummary(res);
         setAiStageKey((prev) => {
-          if (prev && ['co_thong_tin', 'da_gui_tt', 'remind_qts', 'dong_y_hoc'].includes(prev)) return prev;
+          if (prev && ['co_thong_tin', 'da_gui_tt', 'remind', 'quan_tam_sau', 'dong_y_hoc'].includes(prev)) return prev;
           return res.kpis.biggest_dropoff?.from_key || res.kpis.top_ghost_stage?.key || 'da_gui_tt';
         });
       } catch (err: any) {
@@ -283,6 +313,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
 
   const kpis = summary?.kpis;
   const stages = summary?.stages || [];
+  const branch = summary?.branch_transitions;
   const why = summary?.why_insights;
   const freshUpper = why?.fresh_upper_days ?? Math.max(ghostDays + 7, 14);
 
@@ -300,6 +331,27 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
     [summary?.ghost_aging_by_stage]
   );
 
+  const tagTrendData = useMemo(
+    () =>
+      (summary?.tag_trend || []).map((pt) => ({
+        ...pt,
+        label: pt.date.slice(5).split('-').reverse().join('/'),
+        fullDate: pt.date.split('-').reverse().join('/'),
+      })),
+    [summary?.tag_trend]
+  );
+
+  const tagTrendTotals = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const s of TAG_TREND_SERIES) totals[s.key] = 0;
+    for (const pt of summary?.tag_trend || []) {
+      for (const s of TAG_TREND_SERIES) {
+        totals[s.key] += pt[s.key] || 0;
+      }
+    }
+    return totals;
+  }, [summary?.tag_trend]);
+
   const benchmarkChartData = useMemo(() => {
     return breakdownRows
       .filter((r) => r.in_funnel >= 3)
@@ -316,7 +368,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
   const avgCr = why?.avg_overall_cr ?? (kpis?.overall_conversion_pct || 0);
 
   const selectedScopeTokens = useMemo(() => {
-    if (!channelScope || channelScope === 'zalo_all' || channelScope === 'source_only' || channelScope === 'all_channels') {
+    if (!channelScope || channelScope === 'zalo_all') {
       return [];
     }
     return channelScope.split(',').map((s) => s.trim()).filter(Boolean);
@@ -324,27 +376,25 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
 
   const scopePresets = useMemo(
     () => [
-      { label: 'Tất cả Zalo', value: ['zalo_all'], active: channelScope === 'zalo_all' },
-      { label: 'Tất cả nguồn lead', value: ['source_only'], active: channelScope === 'source_only' },
-      { label: 'Gộp tất cả kênh', value: ['all_channels'], active: channelScope === 'all_channels' },
+      { label: 'Tất cả kênh Zalo', value: ['zalo_all'], active: channelScope === 'zalo_all' },
     ],
     [channelScope]
   );
 
   return (
     <div className="space-y-5">
-      {/* 1. Structured Filter Bar — Page/Kênh FIRST -> Nhân viên SECOND */}
+      {/* 1. Structured Filter Bar — Zalo Page FIRST -> Nhân viên SECOND */}
       <div className="bg-white rounded-xl border border-slate-200/80 shadow-card p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-end gap-3">
-          {/* Primary Filter #1: Page / Kênh */}
+          {/* Primary Filter #1: Zalo Page */}
           <div className="flex flex-col gap-1 flex-1 min-w-[230px]">
             <label htmlFor="cf-scope" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              1. Page / Kênh (lọc trước)
+              1. Kênh Zalo
             </label>
             <MultiPageSelect
               id="cf-scope"
-              pagesList={pagesList}
-              zaloPages={zaloPages}
+              pagesList={zaloPages.length > 0 ? zaloPages : pagesList}
+              zaloPages={[]}
               selected={selectedScopeTokens}
               onChange={(next) => {
                 setChannelScope(next.length > 0 ? next.join(',') : 'zalo_all');
@@ -567,35 +617,69 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         </button>
       </div>
 
-      {/* 3. Visual Row 1: Tonal 5-Stage Funnel (7 cols) + Recharts Ghost Aging Stacked BarChart (5 cols) */}
+      {/* 3. Visual Row 1: Branching 6-Stage Funnel (7 cols) + Recharts Ghost Aging Stacked BarChart (5 cols) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-7 bg-white rounded-xl border border-slate-200/80 shadow-card p-5 space-y-3.5">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-navy">Hành trình chuyển đổi 5 chặng</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Lũy kế theo tag + lịch sử <code className="text-[10.5px] bg-slate-100 px-1 rounded">tag_timeline</code> + Deal Win. Bấm từng chặng để xem khách.
-              </p>
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-navy">Phễu chuyển đổi</h3>
           </div>
 
           <div className="space-y-1.5">
             {stages.map((st, idx) => {
               const widthPct = maxReached > 0 ? Math.max(st.reached_count > 0 ? 5 : 0, Math.round((st.reached_count / maxReached) * 100)) : 0;
               const isSelected = selectedStageKey === st.key;
-              const isBiggestDrop = kpis?.biggest_dropoff?.to_key === st.key;
+              const isBranch = Boolean(st.is_branch);
+              const isBiggestDrop = !isBranch && kpis?.biggest_dropoff?.to_key === st.key;
               return (
                 <div key={st.key} className="space-y-1">
-                  {idx > 0 && (
+                  {idx === 1 && (
                     <div className="flex flex-wrap items-center gap-2 pl-2 sm:pl-40 text-[11px] tabular-nums">
                       <ArrowRight className="w-3 h-3 text-slate-400" />
                       <span className="text-slate-600">
-                        Chuyển tiếp <b className="text-navy">{st.step_conversion_pct}%</b>
+                        <b className="text-navy">{st.step_conversion_pct}%</b>
                       </span>
                       <span className="text-slate-300">|</span>
                       <span className={isBiggestDrop ? 'font-semibold text-rose-600' : 'text-slate-500'}>
                         Rớt {st.drop_off_pct}% ({st.drop_off_count.toLocaleString()})
-                        {isBiggestDrop ? ' — điểm nghẽn chính' : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {st.key === 'remind' && (
+                    <div className="flex flex-wrap items-center gap-2 pl-6 sm:pl-44 text-[11px] tabular-nums text-amber-700">
+                      <ArrowRight className="w-3 h-3" />
+                      <span>
+                        Nhánh từ Đã gửi TT: <b>{st.step_conversion_pct}%</b> ({st.reached_count.toLocaleString()} khách)
+                      </span>
+                    </div>
+                  )}
+
+                  {st.key === 'quan_tam_sau' && branch && (
+                    <div className="flex flex-wrap items-center gap-2 pl-2 sm:pl-40 text-[11px] tabular-nums">
+                      <ArrowRight className="w-3 h-3 text-slate-400" />
+                      <span className="text-slate-700">
+                        Trực tiếp: <b className="text-navy">{branch.dgtt_to_qts_direct_pct}%</b> ({branch.to_qts_direct_count.toLocaleString()})
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-amber-700">
+                        Từ Remind: <b>{branch.remind_to_qts_pct}%</b> ({branch.remind_to_qts_count.toLocaleString()})
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span className={isBiggestDrop ? 'font-semibold text-rose-600' : 'text-slate-500'}>
+                        Tổng {branch.dgtt_to_qts_total_pct}%
+                      </span>
+                    </div>
+                  )}
+
+                  {(st.key === 'dong_y_hoc' || st.key === 'da_la_hoc_vien') && (
+                    <div className="flex flex-wrap items-center gap-2 pl-2 sm:pl-40 text-[11px] tabular-nums">
+                      <ArrowRight className="w-3 h-3 text-slate-400" />
+                      <span className="text-slate-600">
+                        <b className="text-navy">{st.step_conversion_pct}%</b>
+                      </span>
+                      <span className="text-slate-300">|</span>
+                      <span className={isBiggestDrop ? 'font-semibold text-rose-600' : 'text-slate-500'}>
+                        Rớt {st.drop_off_pct}% ({st.drop_off_count.toLocaleString()})
                       </span>
                     </div>
                   )}
@@ -603,14 +687,20 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                   <button
                     type="button"
                     onClick={() => handleSelectStageAndScroll(st.key, st.key !== 'da_la_hoc_vien')}
-                    className={`w-full text-left flex flex-col sm:flex-row sm:items-center gap-2.5 px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                    className={`w-full text-left flex flex-col sm:flex-row sm:items-center gap-2.5 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      isBranch ? 'pl-6 pr-3 border-dashed border-amber-300/80 bg-amber-50/30 hover:bg-amber-50/60' : 'px-3'
+                    } ${
                       isSelected
                         ? 'border-eztech bg-eztech-light/50'
+                        : isBranch
+                        ? ''
                         : 'border-slate-200/70 hover:border-slate-300 hover:bg-slate-50/70'
                     }`}
                   >
                     <div className="sm:w-40 shrink-0 flex items-center gap-2 min-w-0">
-                      <span className="text-[11px] font-mono font-bold text-slate-400 w-4 tabular-nums">0{idx + 1}</span>
+                      <span className={`text-[11px] font-mono font-bold w-4 tabular-nums ${isBranch ? 'text-amber-600' : 'text-slate-400'}`}>
+                        {isBranch ? '↳' : `0${idx > 2 ? idx : idx + 1}`}
+                      </span>
                       <span className="text-xs font-semibold text-navy truncate">{st.label}</span>
                     </div>
 
@@ -635,7 +725,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                           Ghost {st.ghosted_count.toLocaleString()} / {st.stuck_current_count.toLocaleString()}
                         </span>
                       ) : (
-                        <span className="font-semibold text-emerald-700">Chốt thành công</span>
+                        <span className="font-semibold text-emerald-700">Hoàn tất</span>
                       )}
                     </div>
                   </button>
@@ -649,9 +739,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         <div className="xl:col-span-5 bg-white rounded-xl border border-slate-200/80 shadow-card p-5 flex flex-col">
           <div className="mb-3">
             <h3 className="text-sm font-semibold text-navy">Phân bổ tuổi Ghost theo chặng</h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Ưu tiên nhắc lại nhóm <b className="text-amber-700">{ghostDays}–{freshUpper}d</b> trước khi nguội sâu. Bấm cột để lọc.
-            </p>
           </div>
           <div className="flex-1 min-h-[260px]">
             <ResponsiveContainer width="100%" height={260}>
@@ -700,15 +787,91 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         </div>
       </div>
 
+      {/* 3b. Daily Tag Trend LineChart (exact first-tagged date per customer) */}
+      <div className="bg-white rounded-xl border border-slate-200/80 shadow-card p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-navy">Xu hướng gắn tag theo ngày</h3>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {TAG_TREND_SERIES.map((s) => {
+              const active = visibleTrendTags.has(s.key);
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => toggleTrendTag(s.key)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer tabular-nums ${
+                    active
+                      ? 'bg-white border-slate-300 text-navy'
+                      : 'bg-slate-50 border-slate-200 text-slate-400 opacity-60'
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <span>{s.label}</span>
+                  <span className="font-mono font-semibold text-slate-500">
+                    {(tagTrendTotals[s.key] || 0).toLocaleString()}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {tagTrendData.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-400">
+            {loadingSummary ? 'Đang tải...' : 'Không có dữ liệu gắn tag trong kỳ lọc.'}
+          </div>
+        ) : (
+          <div className="h-[260px]">
+            <ResponsiveContainer width="100%" height={260}>
+              <LineChart data={tagTrendData} margin={{ top: 8, right: 16, left: -12, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: '#64748B' }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={16}
+                />
+                <YAxis
+                  tick={{ fontSize: 11, fill: '#64748B' }}
+                  axisLine={false}
+                  tickLine={false}
+                  allowDecimals={false}
+                />
+                <Tooltip
+                  labelFormatter={(_lbl: any, payload: any) => payload?.[0]?.payload?.fullDate || ''}
+                  contentStyle={{ borderRadius: 10, border: '1px solid #E2E8F0', fontSize: 12 }}
+                />
+                {TAG_TREND_SERIES.map((s) =>
+                  visibleTrendTags.has(s.key) ? (
+                    <Line
+                      key={s.key}
+                      type="monotone"
+                      dataKey={s.key}
+                      name={s.label}
+                      stroke={s.color}
+                      strokeWidth={2}
+                      strokeDasharray={s.dashed ? '4 3' : undefined}
+                      dot={false}
+                      activeDot={{ r: 4 }}
+                    />
+                  ) : null
+                )}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </div>
+
       {/* 4. Root-Cause Insights ("Tại sao?"): Left Quantitative + Benchmark BarChart, Right AI Analyzer */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left: Quantitative Signals + Recharts Benchmark Chart */}
         <div className="xl:col-span-6 space-y-5">
           <div className="bg-white rounded-xl border border-slate-200/80 shadow-card p-5 space-y-3">
-            <div className="flex items-baseline justify-between gap-2">
-              <h3 className="text-sm font-semibold text-navy">Chẩn đoán nhanh (Tại sao bị rụng?)</h3>
-              <span className="text-[11px] text-slate-400">Số liệu tức thì</span>
-            </div>
+            <h3 className="text-sm font-semibold text-navy">Chẩn đoán nguyên nhân</h3>
 
             {loadingSummary ? (
               <p className="text-xs text-slate-400 py-4">Đang phân tích...</p>
@@ -740,14 +903,9 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
 
           <div className="bg-white rounded-xl border border-slate-200/80 shadow-card p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-navy">
-                  So sánh tỷ lệ chốt ({breakdownTab === 'channel' ? 'Theo Page' : 'Theo Nhân viên'})
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                  Đường nét đứt là trung bình toàn tập lọc ({avgCr}%)
-                </p>
-              </div>
+              <h3 className="text-sm font-semibold text-navy">
+                So sánh tỷ lệ chốt ({breakdownTab === 'channel' ? 'Theo Zalo' : 'Theo Nhân viên'})
+              </h3>
               <div className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/70">
                 <button
                   type="button"
@@ -756,7 +914,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                     breakdownTab === 'channel' ? 'bg-white text-navy shadow-sm' : 'text-slate-500 hover:text-navy'
                   }`}
                 >
-                  Theo Page
+                  Theo Zalo
                 </button>
                 <button
                   type="button"
@@ -828,16 +986,11 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
 
         {/* Right: On-demand AI Root-Cause Analyzer */}
         <div className="xl:col-span-6 bg-white rounded-xl border border-slate-200/80 shadow-card p-5 flex flex-col gap-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-navy flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-eztech" />
-                <span>AI Giải mã nguyên nhân khách im lặng</span>
-              </h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Đọc mẫu tối đa 18 hội thoại ghost gần nhất tại chặng chọn (ẩn SĐT, cache 30 phút).
-              </p>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-semibold text-navy flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-eztech" />
+              <span>AI Giải mã nguyên nhân</span>
+            </h3>
             <div className="flex items-center gap-2">
               <select
                 aria-label="Chọn chặng phân tích AI"
@@ -845,10 +998,11 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                 onChange={(e) => setAiStageKey(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium bg-white text-navy focus:outline-none focus:border-eztech cursor-pointer"
               >
-                <option value="co_thong_tin">1. Có thông tin</option>
-                <option value="da_gui_tt">2. Đã gửi TT</option>
-                <option value="remind_qts">3. Remind / QTS</option>
-                <option value="dong_y_hoc">4. Đồng ý học</option>
+                <option value="co_thong_tin">Có thông tin</option>
+                <option value="da_gui_tt">Đã gửi TT</option>
+                <option value="remind">Remind</option>
+                <option value="quan_tam_sau">Quan tâm sâu</option>
+                <option value="dong_y_hoc">Đồng ý học</option>
               </select>
               <button
                 type="button"
@@ -960,15 +1114,10 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         </div>
       </div>
 
-      {/* 5. Breakdown Matrix — Default: Theo Page / Kênh FIRST -> Theo Nhân viên SECOND */}
+      {/* 5. Breakdown Matrix — Default: Theo Zalo FIRST -> Theo Nhân viên SECOND */}
       <div className="bg-white rounded-xl border border-slate-200/80 shadow-card overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-navy">Ma trận chuyển đổi &amp; Điểm vướng</h3>
-            <p className="text-[11px] text-slate-500">
-              Bấm vào tên {breakdownTab === 'channel' ? 'Page / Kênh' : 'Nhân viên'} để lọc nhanh toàn bộ bảng
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-navy">Ma trận chuyển đổi</h3>
           <div className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/70">
             <button
               type="button"
@@ -977,7 +1126,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                 breakdownTab === 'channel' ? 'bg-navy text-white shadow-sm' : 'text-slate-600 hover:text-navy'
               }`}
             >
-              Theo Page / Kênh
+              Theo Zalo
             </button>
             <button
               type="button"
@@ -996,12 +1145,14 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
             <thead>
               <tr className="bg-slate-50/80 text-slate-500 text-[11px] uppercase tracking-wider border-b border-slate-200/70">
                 <th className="py-2.5 px-4 font-semibold">
-                  {breakdownTab === 'channel' ? 'Page / Kênh' : 'Nhân viên'}
+                  {breakdownTab === 'channel' ? 'Kênh Zalo' : 'Nhân viên'}
                 </th>
                 <th className="py-2.5 px-3 text-right font-semibold">Vào phễu</th>
                 <th className="py-2.5 px-3 text-center font-semibold">Có TT → Gửi TT</th>
                 <th className="py-2.5 px-3 text-center font-semibold">Gửi TT → Remind</th>
-                <th className="py-2.5 px-3 text-center font-semibold">Remind → Đồng ý</th>
+                <th className="py-2.5 px-3 text-center font-semibold">Gửi TT → QTS</th>
+                <th className="py-2.5 px-3 text-center font-semibold">Remind → QTS</th>
+                <th className="py-2.5 px-3 text-center font-semibold">QTS → Đồng ý</th>
                 <th className="py-2.5 px-3 text-center font-semibold">Đồng ý → HV</th>
                 <th className="py-2.5 px-3 text-center font-semibold">Chốt tổng</th>
                 <th className="py-2.5 px-3 text-right font-semibold">Ghost (&ge;{ghostDays}d)</th>
@@ -1011,7 +1162,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
             <tbody className="divide-y divide-slate-100">
               {breakdownRows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-400">
+                  <td colSpan={11} className="py-8 text-center text-slate-400">
                     {loadingSummary ? 'Đang tải...' : 'Không có dữ liệu trong kỳ lọc.'}
                   </td>
                 </tr>
@@ -1037,7 +1188,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                     <td className="py-2.5 px-3 text-right font-mono font-semibold text-navy tabular-nums">
                       {row.in_funnel.toLocaleString()}
                     </td>
-                    {(['ctt_to_dgtt', 'dgtt_to_rqts', 'rqts_to_dyh', 'dyh_to_hv'] as const).map((k) => {
+                    {(['ctt_to_dgtt', 'dgtt_to_remind', 'dgtt_to_qts', 'remind_to_qts', 'qts_to_dyh', 'dyh_to_hv'] as const).map((k) => {
                       const val = row.step_rates[k];
                       return (
                         <td key={k} className="py-2.5 px-3 text-center tabular-nums">
@@ -1114,11 +1265,12 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { key: 'all', label: 'Tất cả chặng' },
-              { key: 'co_thong_tin', label: '1. Có thông tin' },
-              { key: 'da_gui_tt', label: '2. Đã gửi TT' },
-              { key: 'remind_qts', label: '3. Remind / QTS' },
-              { key: 'dong_y_hoc', label: '4. Đồng ý học' },
-              { key: 'da_la_hoc_vien', label: '5. Đã là học viên' },
+              { key: 'co_thong_tin', label: 'Có thông tin' },
+              { key: 'da_gui_tt', label: 'Đã gửi TT' },
+              { key: 'remind', label: 'Remind' },
+              { key: 'quan_tam_sau', label: 'Quan tâm sâu' },
+              { key: 'dong_y_hoc', label: 'Đồng ý học' },
+              { key: 'da_la_hoc_vien', label: 'Đã là học viên' },
               { key: 'untagged', label: 'Chưa gắn tag CRM' },
             ].map((pill) => (
               <button

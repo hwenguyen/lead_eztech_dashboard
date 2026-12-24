@@ -2956,6 +2956,19 @@ export interface ConversionFunnelStage {
   stuck_current_count: number;
   ghosted_count: number;
   avg_days_stuck: number;
+  is_branch?: boolean;
+}
+
+export interface ConversionFunnelBranchTransitions {
+  dgtt_total: number;
+  to_remind_count: number;
+  dgtt_to_remind_pct: number;
+  to_qts_direct_count: number;
+  dgtt_to_qts_direct_pct: number;
+  to_qts_total_count: number;
+  dgtt_to_qts_total_pct: number;
+  remind_to_qts_count: number;
+  remind_to_qts_pct: number;
 }
 
 export interface ConversionFunnelBreakdownRow {
@@ -2966,6 +2979,16 @@ export interface ConversionFunnelBreakdownRow {
   overall_cr_pct: number;
   ghosted_count: number;
   weakest_transition: { label: string; rate: number; drop_count: number } | null;
+}
+
+export interface ConversionFunnelTagTrendPoint {
+  date: string;
+  co_thong_tin: number;
+  da_gui_tt: number;
+  remind: number;
+  quan_tam_sau: number;
+  dong_y_hoc: number;
+  da_la_hoc_vien: number;
 }
 
 export interface ConversionFunnelGhostAging {
@@ -3061,6 +3084,8 @@ export interface ConversionFunnelSummaryResponse {
     top_ghost_stage: { key: string; label: string; ghosted_count: number } | null;
   };
   stages: ConversionFunnelStage[];
+  branch_transitions?: ConversionFunnelBranchTransitions;
+  tag_trend?: ConversionFunnelTagTrendPoint[];
   ghost_aging_by_stage?: ConversionFunnelGhostAging[];
   why_insights?: ConversionFunnelWhyInsights;
   by_channel: ConversionFunnelBreakdownRow[];

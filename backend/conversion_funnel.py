@@ -1,16 +1,13 @@
 """
-Module Phân Tích Tỷ Lệ Chuyển Đổi & Hành Trình Khách Hàng (CRM Funnel + Ghosting).
+Module Phân Tích Tỷ Lệ Chuyển Đổi (Zalo Funnel + Ghosting).
 
-5 chặng phễu chuẩn (đã chốt với user):
+6 chặng phễu chuẩn (có nhánh Remind song song):
 1. Có thông tin          (`co_thong_tin`)
 2. Đã gửi TT             (`da_gui_tt`)
-3. Remind / Quan tâm sâu (`remind_qts`)
-4. Đồng ý học            (`dong_y_hoc`)
-5. Đã là học viên        (`da_la_hoc_vien` — tag HOẶC DealWin.is_student == True)
-
-Hai góc nhìn song song để tránh ảo số khi Sale gỡ tag cũ lúc chuyển chặng:
-- Phễu tích lũy (`reached_count`): khách đạt chặng k (hoặc từng có tag chặng >= k) được tính đi qua mọi chặng 0..k.
-- Điểm nghẽn / Ghosting (`stuck_current_count`, `ghosted_count`): khách đang dừng ở đúng chặng cao nhất (0..3) và im lặng >= ghost_days ngày.
+3. Remind                (`remind` — nhánh bám đuổi từ Đã gửi TT)
+4. Quan tâm sâu          (`quan_tam_sau` — đi trực tiếp từ Đã gửi TT HOẶC từ Remind)
+5. Đồng ý học            (`dong_y_hoc`)
+6. Đã là học viên        (`da_la_hoc_vien` — tag HOẶC DealWin.is_student == True)
 """
 
 import html
@@ -29,7 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
-from backend.lead_metrics import normalize_text, resolve_period
+from backend.lead_metrics import _strip_tz, normalize_text, resolve_period
 from backend.rbac_config import employee_matches_field
 from database.db import get_db
 from database.models import DealWin, DimLead, FactLeadActivity, RawConversation
@@ -38,6 +35,7 @@ from etl.utils import (
     VN_TZ,
     build_pancake_url,
     normalize_phone,
+    parse_pancake_date,
     resolve_canonical_page_name,
     zalo_page_keys,
 )
@@ -49,19 +47,26 @@ router = APIRouter(prefix="/api/conversion-funnel", tags=["Conversion Funnel"])
 FUNNEL_STAGES: List[Tuple[str, str, Tuple[str, ...]]] = [
     ("co_thong_tin", "Có thông tin", ("co thong tin",)),
     ("da_gui_tt", "Đã gửi TT", ("da gui tt", "da gui thong tin")),
-    ("remind_qts", "Remind / Quan tâm sâu", ("remind", "quan tam sau")),
+    ("remind", "Remind", ("remind",)),
+    ("quan_tam_sau", "Quan tâm sâu", ("quan tam sau",)),
     ("dong_y_hoc", "Đồng ý học", ("dong y hoc",)),
     ("da_la_hoc_vien", "Đã là học viên", ("da la hoc vien",)),
 ]
 
 STAGE_KEY_TO_IDX: Dict[str, int] = {k: i for i, (k, _, _) in enumerate(FUNNEL_STAGES)}
 STAGE_KEY_TO_LABEL: Dict[str, str] = {k: lbl for k, lbl, _ in FUNNEL_STAGES}
+WON_STAGE_IDX = 5
+MAX_NON_WON_IDX = 4
+REMIND_STAGE_IDX = 2
+QTS_STAGE_IDX = 3
 
-TRANSITIONS: List[Tuple[int, int, str, str]] = [
-    (0, 1, "ctt_to_dgtt", "Có TT → Đã gửi TT"),
-    (1, 2, "dgtt_to_rqts", "Đã gửi TT → Remind/QTS"),
-    (2, 3, "rqts_to_dyh", "Remind/QTS → Đồng ý học"),
-    (3, 4, "dyh_to_hv", "Đồng ý học → Học viên"),
+TRANSITIONS: List[Tuple[str, str]] = [
+    ("ctt_to_dgtt", "Có TT → Đã gửi TT"),
+    ("dgtt_to_remind", "Đã gửi TT → Remind"),
+    ("dgtt_to_qts", "Đã gửi TT → QTS"),
+    ("remind_to_qts", "Remind → QTS"),
+    ("qts_to_dyh", "QTS → Đồng ý học"),
+    ("dyh_to_hv", "Đồng ý → Học viên"),
 ]
 
 _FUNNEL_LOCK = threading.Lock()
@@ -117,50 +122,71 @@ def _extract_stage_indices(
             t_name = entry.get("tag") or entry.get("name") or ""
             indices.update(_match_stage_indices_from_text(t_name))
     if is_student_deal:
-        indices.add(4)
+        indices.add(WON_STAGE_IDX)
     return indices
 
 
 def _normalize_channel_scope_key(channel_scope: str) -> str:
     tokens = [t.strip() for t in (channel_scope or "zalo_all").split(",") if t.strip()]
-    if not tokens:
+    if not tokens or any(t in ("zalo_all", "all_channels", "all", "source_only") for t in tokens):
         return "zalo_all"
-    if any(t in ("all_channels", "all") for t in tokens):
-        return "all_channels"
-    if tokens == ["source_only"]:
-        return "source_only"
-    if tokens == ["zalo_all"]:
-        return "zalo_all"
-    return ",".join(sorted(set(tokens)))
+    zalo_keys = set(zalo_page_keys())
+    valid_tokens: Set[str] = set()
+    for tok in tokens:
+        canonical = resolve_canonical_page_name(tok, fallback=tok)
+        if tok in zalo_keys or canonical in zalo_keys or any(
+            (v == canonical or k == tok) and (k in zalo_keys or v in zalo_keys)
+            for k, v in KNOWN_PAGE_NAMES.items()
+        ):
+            valid_tokens.add(canonical)
+    return ",".join(sorted(valid_tokens)) if valid_tokens else "zalo_all"
 
 
 def _resolve_channel_filter(channel_scope: str):
     norm_key = _normalize_channel_scope_key(channel_scope)
-    if norm_key == "all_channels":
-        return None
-    if norm_key == "source_only":
-        return DimLead.page_id.notin_(sorted(zalo_page_keys()))
+    zalo_keys = set(zalo_page_keys())
     if norm_key == "zalo_all":
-        return DimLead.page_id.in_(sorted(zalo_page_keys()))
+        return DimLead.page_id.in_(sorted(zalo_keys))
 
     tokens = [t.strip() for t in norm_key.split(",") if t.strip()]
-    zalo_keys = set(zalo_page_keys())
     possible_pids: Set[str] = set()
     for tok in tokens:
-        if tok == "zalo_all":
-            possible_pids.update(zalo_keys)
-            continue
-        if tok == "source_only":
-            # Khi kết hợp source_only + kênh khác, ưu tiên không giới hạn hẹp
-            continue
         canonical = resolve_canonical_page_name(tok, fallback=tok)
-        possible_pids.add(tok)
-        possible_pids.add(canonical)
+        for cand in (tok, canonical):
+            if cand in zalo_keys:
+                possible_pids.add(cand)
         for k, v in KNOWN_PAGE_NAMES.items():
             if v == canonical or k == tok:
-                possible_pids.add(k)
-                possible_pids.add(v)
-    return DimLead.page_id.in_(sorted(possible_pids)) if possible_pids else None
+                if k in zalo_keys:
+                    possible_pids.add(k)
+                if v in zalo_keys:
+                    possible_pids.add(v)
+    return DimLead.page_id.in_(sorted(possible_pids)) if possible_pids else DimLead.page_id.in_(sorted(zalo_keys))
+
+
+def _extract_stage_first_dates(tag_timeline: Any) -> Dict[int, datetime]:
+    """Trích xuất thời điểm gắn tag ĐẦU TIÊN (action != remove/delete/untag) cho từng chặng (naive giờ VN)."""
+    first_at: Dict[int, datetime] = {}
+    if not isinstance(tag_timeline, list):
+        return first_at
+    for entry in tag_timeline:
+        if not isinstance(entry, dict):
+            continue
+        action = str(entry.get("action") or "add").strip().lower()
+        if action in ("remove", "delete", "untag"):
+            continue
+        t_name = entry.get("tag") or entry.get("name") or ""
+        matched = _match_stage_indices_from_text(t_name)
+        if not matched:
+            continue
+        raw_ts = entry.get("tagged_at") or entry.get("inserted_at")
+        dt = _strip_tz(parse_pancake_date(raw_ts)) if raw_ts else None
+        if not dt:
+            continue
+        for idx in matched:
+            if idx not in first_at or dt < first_at[idx]:
+                first_at[idx] = dt
+    return first_at
 
 
 def _deduplicate_and_build_records(
@@ -168,6 +194,8 @@ def _deduplicate_and_build_records(
     deal_student_phones: Set[str],
     deal_student_lead_ids: Set[int],
     now_vn: datetime,
+    deal_student_ts_by_phone: Optional[Dict[str, datetime]] = None,
+    deal_student_ts_by_lead_id: Optional[Dict[int, datetime]] = None,
 ) -> List[Dict[str, Any]]:
     """Gộp các hội thoại trùng SĐT chuẩn hóa thành 1 hành trình khách hàng duy nhất."""
     grouped: Dict[str, List[Any]] = defaultdict(list)
@@ -191,6 +219,7 @@ def _deduplicate_and_build_records(
         norm_phone = normalize_phone(primary.phone_number) if primary.phone_number else ""
 
         ever_indices: Set[int] = set()
+        stage_first_at: Dict[int, datetime] = {}
         merged_tags: List[str] = []
         seen_tag_norm: Set[str] = set()
         merged_employees: List[str] = []
@@ -198,14 +227,24 @@ def _deduplicate_and_build_records(
         channels_seen: Set[str] = set()
 
         is_student_deal = False
+        earliest_deal_dt: Optional[datetime] = None
         for r in rows_sorted:
             if r.lead_id in deal_student_lead_ids:
                 is_student_deal = True
+                dt_l = (deal_student_ts_by_lead_id or {}).get(r.lead_id)
+                if dt_l and (earliest_deal_dt is None or dt_l < earliest_deal_dt):
+                    earliest_deal_dt = dt_l
             rp = normalize_phone(r.phone_number) if r.phone_number else None
             if rp and rp in deal_student_phones:
                 is_student_deal = True
+                dt_p = (deal_student_ts_by_phone or {}).get(rp)
+                if dt_p and (earliest_deal_dt is None or dt_p < earliest_deal_dt):
+                    earliest_deal_dt = dt_p
 
             ever_indices.update(_extract_stage_indices(r.status_tag, r.tag_timeline, is_student_deal=False))
+            for s_idx, s_dt in _extract_stage_first_dates(r.tag_timeline).items():
+                if s_idx not in stage_first_at or s_dt < stage_first_at[s_idx]:
+                    stage_first_at[s_idx] = s_dt
 
             if r.status_tag:
                 for t in str(r.status_tag).split(","):
@@ -228,7 +267,11 @@ def _deduplicate_and_build_records(
                 channels_seen.add(cname)
 
         if is_student_deal:
-            ever_indices.add(4)
+            ever_indices.add(WON_STAGE_IDX)
+            if earliest_deal_dt and (
+                WON_STAGE_IDX not in stage_first_at or earliest_deal_dt < stage_first_at[WON_STAGE_IDX]
+            ):
+                stage_first_at[WON_STAGE_IDX] = earliest_deal_dt
 
         highest_idx = max(ever_indices) if ever_indices else -1
         last_dt = primary.contacted_at or primary.first_created_at
@@ -256,6 +299,8 @@ def _deduplicate_and_build_records(
                 "employees": emp_list,
                 "all_employees": merged_employees or ["Chưa phân công"],
                 "status_tag": ", ".join(merged_tags),
+                "ever_indices": sorted(ever_indices),
+                "stage_first_at": {s_idx: s_dt.strftime("%Y-%m-%d") for s_idx, s_dt in stage_first_at.items()},
                 "highest_stage_idx": highest_idx,
                 "stage_key": FUNNEL_STAGES[highest_idx][0] if highest_idx >= 0 else "untagged",
                 "stage_label": FUNNEL_STAGES[highest_idx][1] if highest_idx >= 0 else "Chưa gắn tag CRM",
@@ -335,22 +380,37 @@ def _load_funnel_dataset(
 
         raw_rows = q.all()
 
-        # Chỉ tải 2 cột scalar từ DealWin (KHÔNG đọc raw_data) để chốt chính xác chặng 5
+        # Chỉ tải 3 cột scalar từ DealWin (KHÔNG đọc raw_data) để chốt chính xác chặng Đã là học viên + ngày chốt
         dw_rows = (
-            db.query(DealWin.phone_number, DealWin.dim_lead_id)
+            db.query(DealWin.phone_number, DealWin.dim_lead_id, DealWin.timestamp)
             .filter(DealWin.is_student == True)
             .all()
         )
         deal_student_phones: Set[str] = set()
         deal_student_lead_ids: Set[int] = set()
-        for dw_phone, dw_lid in dw_rows:
+        deal_student_ts_by_phone: Dict[str, datetime] = {}
+        deal_student_ts_by_lead_id: Dict[int, datetime] = {}
+        for dw_phone, dw_lid, dw_ts in dw_rows:
+            dw_dt = _strip_tz(dw_ts) if dw_ts else None
             if dw_lid is not None:
-                deal_student_lead_ids.add(int(dw_lid))
+                lid_int = int(dw_lid)
+                deal_student_lead_ids.add(lid_int)
+                if dw_dt and (lid_int not in deal_student_ts_by_lead_id or dw_dt < deal_student_ts_by_lead_id[lid_int]):
+                    deal_student_ts_by_lead_id[lid_int] = dw_dt
             np = normalize_phone(dw_phone) if dw_phone else None
             if np:
                 deal_student_phones.add(np)
+                if dw_dt and (np not in deal_student_ts_by_phone or dw_dt < deal_student_ts_by_phone[np]):
+                    deal_student_ts_by_phone[np] = dw_dt
 
-        records = _deduplicate_and_build_records(raw_rows, deal_student_phones, deal_student_lead_ids, now_vn)
+        records = _deduplicate_and_build_records(
+            raw_rows,
+            deal_student_phones,
+            deal_student_lead_ids,
+            now_vn,
+            deal_student_ts_by_phone=deal_student_ts_by_phone,
+            deal_student_ts_by_lead_id=deal_student_ts_by_lead_id,
+        )
 
         with _FUNNEL_LOCK:
             if len(_FUNNEL_CACHE) >= _FUNNEL_MAX_KEYS:
@@ -373,9 +433,64 @@ def _load_funnel_dataset(
     return records
 
 
-def _compute_funnel_metrics(records: List[Dict[str, Any]], ghost_days: int) -> Dict[str, Any]:
-    """Tính toàn bộ KPI phễu tích lũy, điểm rơi rụng lớn nhất, và thống kê ghosting."""
+def _record_ever_set(r: Dict[str, Any]) -> Set[int]:
+    ev = r.get("ever_indices")
+    if ev is not None:
+        return set(ev)
+    hi = int(r.get("highest_stage_idx", -1))
+    return {hi} if hi >= 0 else set()
+
+
+def _compute_branch_counts(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Đếm chính xác các nhánh: Đã gửi TT -> Remind, Đã gửi TT -> QTS trực tiếp, Remind -> QTS."""
     reached = [0] * len(FUNNEL_STAGES)
+    to_qts_direct = 0
+    remind_to_qts = 0
+    for r in records:
+        hi = r["highest_stage_idx"]
+        if hi < 0:
+            continue
+        ever = _record_ever_set(r)
+        reached[0] += 1
+        if hi >= 1:
+            reached[1] += 1
+        if REMIND_STAGE_IDX in ever:
+            reached[REMIND_STAGE_IDX] += 1
+        if hi >= QTS_STAGE_IDX:
+            reached[QTS_STAGE_IDX] += 1
+            if REMIND_STAGE_IDX in ever:
+                remind_to_qts += 1
+            else:
+                to_qts_direct += 1
+        if hi >= 4:
+            reached[4] += 1
+        if hi >= WON_STAGE_IDX:
+            reached[WON_STAGE_IDX] += 1
+
+    def _pct(num: int, den: int) -> Optional[float]:
+        return round(num / den * 100.0, 1) if den > 0 else None
+
+    return {
+        "reached": reached,
+        "to_qts_direct_count": to_qts_direct,
+        "remind_to_qts_count": remind_to_qts,
+        "rates": {
+            "ctt_to_dgtt": _pct(reached[1], reached[0]),
+            "dgtt_to_remind": _pct(reached[REMIND_STAGE_IDX], reached[1]),
+            "dgtt_to_qts_direct": _pct(to_qts_direct, reached[1]),
+            "dgtt_to_qts": _pct(reached[QTS_STAGE_IDX], reached[1]),
+            "remind_to_qts": _pct(remind_to_qts, reached[REMIND_STAGE_IDX]),
+            "qts_to_dyh": _pct(reached[4], reached[QTS_STAGE_IDX]),
+            "dyh_to_hv": _pct(reached[WON_STAGE_IDX], reached[4]),
+        },
+    }
+
+
+def _compute_funnel_metrics(records: List[Dict[str, Any]], ghost_days: int) -> Dict[str, Any]:
+    """Tính KPI phễu 6 chặng (Remind là nhánh tùy chọn giữa Đã gửi TT và Quan tâm sâu)."""
+    bc = _compute_branch_counts(records)
+    reached: List[int] = bc["reached"]
+    rates = bc["rates"]
     stuck = [0] * len(FUNNEL_STAGES)
     ghosted = [0] * len(FUNNEL_STAGES)
     stuck_days_sum = [0] * len(FUNNEL_STAGES)
@@ -389,36 +504,45 @@ def _compute_funnel_metrics(records: List[Dict[str, Any]], ghost_days: int) -> D
             untagged += 1
             continue
         in_funnel += 1
-        for i in range(hi + 1):
-            reached[i] += 1
         stuck[hi] += 1
         stuck_days_sum[hi] += r["days_since_last_contact"]
-        if 0 <= hi <= 3 and r["days_since_last_contact"] >= ghost_days:
+        if 0 <= hi <= MAX_NON_WON_IDX and r["days_since_last_contact"] >= ghost_days:
             ghosted[hi] += 1
 
     top_count = reached[0]
     stages_out: List[Dict[str, Any]] = []
     biggest_dropoff: Optional[Dict[str, Any]] = None
 
+    parent_map = {
+        1: 0,
+        REMIND_STAGE_IDX: 1,
+        QTS_STAGE_IDX: 1,
+        4: QTS_STAGE_IDX,
+        WON_STAGE_IDX: 4,
+    }
+
     for idx, (s_key, s_label, _) in enumerate(FUNNEL_STAGES):
         r_cnt = reached[idx]
         pct_of_top = round((r_cnt / top_count * 100.0), 1) if top_count > 0 else 0.0
+        is_branch = idx == REMIND_STAGE_IDX
         if idx == 0:
             step_cr = 100.0 if top_count > 0 else 0.0
             drop_cnt = 0
             drop_pct = 0.0
         else:
-            prev_cnt = reached[idx - 1]
+            parent_idx = parent_map[idx]
+            prev_cnt = reached[parent_idx]
             step_cr = round((r_cnt / prev_cnt * 100.0), 1) if prev_cnt > 0 else 0.0
             drop_cnt = max(0, prev_cnt - r_cnt)
             drop_pct = round((drop_cnt / prev_cnt * 100.0), 1) if prev_cnt > 0 else 0.0
-            if prev_cnt >= 5:
+            # Remind là nhánh bám đuổi tùy chọn nên không tính làm điểm rơi chính so với tuyến chính
+            if not is_branch and prev_cnt >= 5:
                 if biggest_dropoff is None or drop_pct > biggest_dropoff["drop_off_pct"] or (
                     drop_pct == biggest_dropoff["drop_off_pct"] and drop_cnt > biggest_dropoff["drop_off_count"]
                 ):
                     biggest_dropoff = {
-                        "from_key": FUNNEL_STAGES[idx - 1][0],
-                        "from_label": FUNNEL_STAGES[idx - 1][1],
+                        "from_key": FUNNEL_STAGES[parent_idx][0],
+                        "from_label": FUNNEL_STAGES[parent_idx][1],
                         "to_key": s_key,
                         "to_label": s_label,
                         "drop_off_count": drop_cnt,
@@ -439,21 +563,34 @@ def _compute_funnel_metrics(records: List[Dict[str, Any]], ghost_days: int) -> D
                 "stuck_current_count": stuck[idx],
                 "ghosted_count": ghosted[idx],
                 "avg_days_stuck": avg_days,
+                "is_branch": is_branch,
             }
         )
 
-    won_count = reached[4]
+    won_count = reached[WON_STAGE_IDX]
     overall_cr = round((won_count / top_count * 100.0), 1) if top_count > 0 else 0.0
-    total_ghosted = sum(ghosted[:4])
+    total_ghosted = sum(ghosted[:WON_STAGE_IDX])
 
     top_ghost_stage: Optional[Dict[str, Any]] = None
-    best_g_idx = max(range(4), key=lambda i: ghosted[i])
+    best_g_idx = max(range(WON_STAGE_IDX), key=lambda i: ghosted[i])
     if ghosted[best_g_idx] > 0:
         top_ghost_stage = {
             "key": FUNNEL_STAGES[best_g_idx][0],
             "label": FUNNEL_STAGES[best_g_idx][1],
             "ghosted_count": ghosted[best_g_idx],
         }
+
+    branch_transitions = {
+        "dgtt_total": reached[1],
+        "to_remind_count": reached[REMIND_STAGE_IDX],
+        "dgtt_to_remind_pct": rates["dgtt_to_remind"] or 0.0,
+        "to_qts_direct_count": bc["to_qts_direct_count"],
+        "dgtt_to_qts_direct_pct": rates["dgtt_to_qts_direct"] or 0.0,
+        "to_qts_total_count": reached[QTS_STAGE_IDX],
+        "dgtt_to_qts_total_pct": rates["dgtt_to_qts"] or 0.0,
+        "remind_to_qts_count": bc["remind_to_qts_count"],
+        "remind_to_qts_pct": rates["remind_to_qts"] or 0.0,
+    }
 
     return {
         "kpis": {
@@ -466,6 +603,7 @@ def _compute_funnel_metrics(records: List[Dict[str, Any]], ghost_days: int) -> D
             "biggest_dropoff": biggest_dropoff,
             "top_ghost_stage": top_ghost_stage,
         },
+        "branch_transitions": branch_transitions,
         "stages": stages_out,
     }
 
@@ -487,26 +625,29 @@ def _build_breakdown_rows(
 
     rows_out: List[Dict[str, Any]] = []
     for label, group_recs in buckets.items():
-        reached = [0] * len(FUNNEL_STAGES)
-        ghosted_cnt = 0
-        for r in group_recs:
-            hi = r["highest_stage_idx"]
-            for i in range(hi + 1):
-                reached[i] += 1
-            if 0 <= hi <= 3 and r["days_since_last_contact"] >= ghost_days:
-                ghosted_cnt += 1
+        bc = _compute_branch_counts(group_recs)
+        reached = bc["reached"]
+        step_rates = bc["rates"]
+        ghosted_cnt = sum(
+            1 for r in group_recs
+            if 0 <= r["highest_stage_idx"] <= MAX_NON_WON_IDX and r["days_since_last_contact"] >= ghost_days
+        )
 
-        step_rates: Dict[str, Optional[float]] = {}
+        # Chỉ xét các tuyến chính để tìm chặng vướng nhất (tránh đánh nhầm tỷ lệ vào Remind là yếu)
+        core_checks = [
+            ("ctt_to_dgtt", "Có TT → Đã gửi TT", reached[0], reached[1]),
+            ("dgtt_to_qts", "Đã gửi TT → QTS", reached[1], reached[QTS_STAGE_IDX]),
+            ("qts_to_dyh", "QTS → Đồng ý học", reached[QTS_STAGE_IDX], reached[4]),
+            ("dyh_to_hv", "Đồng ý → Học viên", reached[4], reached[WON_STAGE_IDX]),
+        ]
         weakest: Optional[Dict[str, Any]] = None
-        for from_i, to_i, t_key, t_label in TRANSITIONS:
-            denom = reached[from_i]
-            rate = round(reached[to_i] / denom * 100.0, 1) if denom > 0 else None
-            step_rates[t_key] = rate
+        for t_key, t_label, denom, num in core_checks:
+            rate = step_rates.get(t_key)
             if denom >= 3 and rate is not None:
                 if weakest is None or rate < weakest["rate"]:
-                    weakest = {"label": t_label, "rate": rate, "drop_count": denom - reached[to_i]}
+                    weakest = {"label": t_label, "rate": rate, "drop_count": denom - num}
 
-        overall_cr = round(reached[4] / reached[0] * 100.0, 1) if reached[0] > 0 else 0.0
+        overall_cr = round(reached[WON_STAGE_IDX] / reached[0] * 100.0, 1) if reached[0] > 0 else 0.0
         rows_out.append(
             {
                 "name": label,
@@ -542,7 +683,7 @@ def _compute_ghost_aging_and_why(
             "cold_ghost": 0,
             "total_ghost": 0,
         }
-        for i in range(4)
+        for i in range(WON_STAGE_IDX)
     ]
 
     total_ghost = 0
@@ -553,7 +694,7 @@ def _compute_ghost_aging_and_why(
     for r in records:
         hi = r["highest_stage_idx"]
         days = r["days_since_last_contact"]
-        if 0 <= hi <= 3 and days >= ghost_days:
+        if 0 <= hi <= MAX_NON_WON_IDX and days >= ghost_days:
             total_ghost += 1
             b = aging_buckets[hi]
             b["total_ghost"] += 1
@@ -603,7 +744,7 @@ def _compute_ghost_aging_and_why(
 
     diagnostics: List[Dict[str, Any]] = []
     if salvageable_ghost > 0:
-        top_fresh_idx = max(range(4), key=lambda i: aging_buckets[i]["fresh_ghost"])
+        top_fresh_idx = max(range(WON_STAGE_IDX), key=lambda i: aging_buckets[i]["fresh_ghost"])
         top_fresh = aging_buckets[top_fresh_idx]
         diagnostics.append(
             {
@@ -730,6 +871,40 @@ def _is_customer_message(msg: Dict[str, Any]) -> Optional[bool]:
     return None
 
 
+def _compute_tag_trend(
+    records: List[Dict[str, Any]],
+    start: datetime,
+    end: datetime,
+) -> List[Dict[str, Any]]:
+    """Đếm số khách DUY NHẤT được gắn mỗi tag lần đầu theo từng ngày trong [start, end]."""
+    start_day = start.date()
+    end_day = end.date()
+    if end_day < start_day:
+        return []
+    start_str = start_day.strftime("%Y-%m-%d")
+    end_str = end_day.strftime("%Y-%m-%d")
+
+    stage_keys = [s_key for s_key, _, _ in FUNNEL_STAGES]
+    daily: Dict[str, Dict[str, Any]] = {}
+    cur = start_day
+    while cur <= end_day:
+        d_str = cur.strftime("%Y-%m-%d")
+        row: Dict[str, Any] = {"date": d_str}
+        for sk in stage_keys:
+            row[sk] = 0
+        daily[d_str] = row
+        cur += timedelta(days=1)
+
+    for r in records:
+        first_map = r.get("stage_first_at") or {}
+        for s_idx, d_str in first_map.items():
+            idx_int = int(s_idx)
+            if 0 <= idx_int < len(stage_keys) and start_str <= d_str <= end_str:
+                daily[d_str][stage_keys[idx_int]] += 1
+
+    return [daily[k] for k in sorted(daily.keys())]
+
+
 @router.get("/summary")
 def get_conversion_funnel_summary(
     start_date: Optional[datetime] = None,
@@ -769,6 +944,7 @@ def get_conversion_funnel_summary(
         ghost_aging_by_stage, why_insights = _compute_ghost_aging_and_why(
             filtered_records, metrics["kpis"], metrics["stages"], by_channel, by_employee, ghost_days
         )
+        tag_trend = _compute_tag_trend(filtered_records, start, end)
 
         return {
             "start_date": start.strftime("%Y-%m-%d"),
@@ -779,6 +955,7 @@ def get_conversion_funnel_summary(
             "employees": employees,
             "untagged_count": metrics["kpis"]["total_untagged"],
             **metrics,
+            "tag_trend": tag_trend,
             "ghost_aging_by_stage": ghost_aging_by_stage,
             "why_insights": why_insights,
             "by_channel": by_channel,
@@ -857,10 +1034,10 @@ def analyze_conversion_funnel_why(
         if conv_ids:
             q_rows = (
                 db.query(
-                    RawConversation.conversation_id,
+                    RawConversation.pancake_id,
                     RawConversation.payload["messages"].label("messages"),
                 )
-                .filter(RawConversation.conversation_id.in_(conv_ids))
+                .filter(RawConversation.pancake_id.in_(conv_ids))
                 .all()
             )
             for cid, msgs_val in q_rows:
@@ -1040,7 +1217,7 @@ def get_conversion_funnel_leads(
         matched: List[Dict[str, Any]] = []
         for r in records:
             hi = r["highest_stage_idx"]
-            is_ghosted = 0 <= hi <= 3 and r["days_since_last_contact"] >= ghost_days
+            is_ghosted = 0 <= hi <= MAX_NON_WON_IDX and r["days_since_last_contact"] >= ghost_days
 
             if s_key == "untagged":
                 if hi >= 0:

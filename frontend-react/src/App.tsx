@@ -110,7 +110,7 @@ const VALID_TABS = new Set<TabId>([
 
 const TAB_TITLES: Record<TabId, string> = {
   overview: 'Tổng quan & Chỉ số',
-  conversion_funnel: 'Tỷ Lệ Chuyển Đổi & Hành Trình CRM',
+  conversion_funnel: 'Tỷ Lệ Chuyển Đổi',
   facebook: 'Facebook Analytics',
   tiktok: 'TikTok Analytics',
   bulletin: 'Bảng Tin & Công Việc',
