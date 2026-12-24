@@ -17,13 +17,13 @@ import re
 import threading
 import time
 import unicodedata
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, or_
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
 from backend.lead_metrics import _strip_tz, normalize_text, resolve_period
@@ -34,7 +34,6 @@ from etl.utils import (
     KNOWN_PAGE_NAMES,
     VN_TZ,
     ZALO_PAGE_NAMES,
-    build_pancake_url,
     normalize_phone,
     parse_pancake_date,
     resolve_canonical_page_name,
@@ -72,8 +71,18 @@ TRANSITIONS: List[Tuple[str, str]] = [
 
 _FUNNEL_LOCK = threading.Lock()
 _FUNNEL_CACHE: Dict[Tuple[str, str, str, str, Optional[str]], Tuple[float, List[Dict[str, Any]]]] = {}
-_FUNNEL_TTL = 1800.0  # 30 phút
+_FUNNEL_INFLIGHT: Dict[Tuple[str, str, str, str, Optional[str]], threading.Event] = {}
+_FUNNEL_TTL = 7200.0  # 2 giờ (khớp lead_metrics, tự xóa sau mỗi ETL)
 _FUNNEL_MAX_KEYS = 40
+
+_DEAL_STUDENTS_LOCK = threading.Lock()
+_DEAL_STUDENTS_CACHE: Optional[
+    Tuple[float, Tuple[Set[str], Set[int], Dict[str, datetime], Dict[int, datetime]]]
+] = None
+_DEAL_STUDENTS_TTL = 7200.0  # 2 giờ
+
+_VI_SRC = "ÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬĐÉÈẺẼẸÊẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴáàảãạăắằẳẵặâấầẩẫậđéèẻẽẹêếềểễệíìỉĩịóòỏõọôốồổỗộơớờởỡợúùủũụưứừửữựýỳỷỹỵ"
+_VI_DST = "AAAAAAAAAAAAAAAAADEEEEEEEEEEEIIIIIOOOOOOOOOOOOOOOOOUUUUUUUUUUUYYYYYaaaaaaaaaaaaaaaaadeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyy"
 
 _AI_WHY_LOCK = threading.Lock()
 _AI_WHY_CACHE: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
@@ -119,8 +128,11 @@ def _save_ai_why(db: Session, payload: Dict[str, Any]) -> None:
 
 
 def clear_conversion_funnel_cache() -> None:
+    global _DEAL_STUDENTS_CACHE
     with _FUNNEL_LOCK:
         _FUNNEL_CACHE.clear()
+    with _DEAL_STUDENTS_LOCK:
+        _DEAL_STUDENTS_CACHE = None
     with _AI_WHY_LOCK:
         _AI_WHY_CACHE.clear()
 
@@ -180,11 +192,11 @@ def _normalize_channel_scope_key(channel_scope: str) -> str:
     return ",".join(sorted(valid_tokens)) if valid_tokens else "zalo_all"
 
 
-def _resolve_channel_filter(channel_scope: str):
+def _resolve_channel_pids(channel_scope: str) -> List[str]:
     norm_key = _normalize_channel_scope_key(channel_scope)
     zalo_keys = set(zalo_page_keys())
     if norm_key == "zalo_all":
-        return DimLead.page_id.in_(sorted(zalo_keys))
+        return sorted(zalo_keys)
 
     tokens = [t.strip() for t in norm_key.split(",") if t.strip()]
     possible_pids: Set[str] = set()
@@ -199,7 +211,193 @@ def _resolve_channel_filter(channel_scope: str):
                     possible_pids.add(k)
                 if v in zalo_keys:
                     possible_pids.add(v)
-    return DimLead.page_id.in_(sorted(possible_pids)) if possible_pids else DimLead.page_id.in_(sorted(zalo_keys))
+    return sorted(possible_pids) if possible_pids else sorted(zalo_keys)
+
+
+def _resolve_channel_filter(channel_scope: str):
+    return DimLead.page_id.in_(_resolve_channel_pids(channel_scope))
+
+
+def _parse_compact_stage_tl(stage_tl: Optional[str]) -> Tuple[Set[int], Dict[int, datetime]]:
+    """Giải mã chuỗi compact '0|2026-12-01 10:00:00,1|...' đã pushdown từ PostgreSQL."""
+    indices: Set[int] = set()
+    first_at: Dict[int, datetime] = {}
+    if not stage_tl:
+        return indices, first_at
+    for part in stage_tl.split(","):
+        s_id, _, raw_ts = part.partition("|")
+        if not s_id.isdigit():
+            continue
+        idx = int(s_id)
+        if 0 <= idx < len(FUNNEL_STAGES):
+            indices.add(idx)
+            if raw_ts:
+                dt = _strip_tz(parse_pancake_date(raw_ts))
+                if dt and (idx not in first_at or dt < first_at[idx]):
+                    first_at[idx] = dt
+    return indices, first_at
+
+
+def _load_deal_students(
+    db: Session,
+    bypass_cache: bool = False,
+) -> Tuple[Set[str], Set[int], Dict[str, datetime], Dict[int, datetime]]:
+    global _DEAL_STUDENTS_CACHE
+    now_ts = time.time()
+    if not bypass_cache:
+        with _DEAL_STUDENTS_LOCK:
+            if _DEAL_STUDENTS_CACHE and (now_ts - _DEAL_STUDENTS_CACHE[0]) < _DEAL_STUDENTS_TTL:
+                return _DEAL_STUDENTS_CACHE[1]
+
+    # Chỉ tải 3 cột scalar từ DealWin (KHÔNG đọc raw_data) để chốt chính xác chặng Đã là học viên + ngày chốt
+    dw_rows = (
+        db.query(DealWin.phone_number, DealWin.dim_lead_id, DealWin.timestamp)
+        .filter(DealWin.is_student == True)
+        .all()
+    )
+    deal_student_phones: Set[str] = set()
+    deal_student_lead_ids: Set[int] = set()
+    deal_student_ts_by_phone: Dict[str, datetime] = {}
+    deal_student_ts_by_lead_id: Dict[int, datetime] = {}
+    for dw_phone, dw_lid, dw_ts in dw_rows:
+        dw_dt = _strip_tz(dw_ts) if dw_ts else None
+        if dw_lid is not None:
+            lid_int = int(dw_lid)
+            deal_student_lead_ids.add(lid_int)
+            if dw_dt and (lid_int not in deal_student_ts_by_lead_id or dw_dt < deal_student_ts_by_lead_id[lid_int]):
+                deal_student_ts_by_lead_id[lid_int] = dw_dt
+        np = normalize_phone(dw_phone) if dw_phone else None
+        if np:
+            deal_student_phones.add(np)
+            if dw_dt and (np not in deal_student_ts_by_phone or dw_dt < deal_student_ts_by_phone[np]):
+                deal_student_ts_by_phone[np] = dw_dt
+
+    result = (
+        deal_student_phones,
+        deal_student_lead_ids,
+        deal_student_ts_by_phone,
+        deal_student_ts_by_lead_id,
+    )
+    with _DEAL_STUDENTS_LOCK:
+        _DEAL_STUDENTS_CACHE = (now_ts, result)
+    return result
+
+
+def _query_funnel_rows(
+    db: Session,
+    start: datetime,
+    end: datetime,
+    norm_scope: str,
+    norm_cohort: str,
+) -> Tuple[List[Any], bool]:
+    pids = _resolve_channel_pids(norm_scope)
+    start_day = start.strftime("%Y-%m-%d")
+    end_day = end.strftime("%Y-%m-%d")
+    is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
+    if is_pg:
+        date_clause = (
+            "d.first_created_at BETWEEN :start AND :end"
+            if norm_cohort == "created"
+            else "(d.first_created_at BETWEEN :start AND :end OR f.contacted_at BETWEEN :start AND :end)"
+        )
+        sql = text(
+            f"""
+            SELECT
+                f.id AS act_id,
+                f.status_tag,
+                f.assigned_users,
+                f.contacted_at,
+                (
+                    SELECT string_agg(dt, ',')
+                    FROM (
+                        SELECT btrim(x) AS dt
+                        FROM unnest(string_to_array(COALESCE(f.contacted_dates, ''), ',')) AS x
+                    ) cd
+                    WHERE cd.dt >= :start_day AND cd.dt <= :end_day
+                ) AS contact_days_str,
+                (
+                    SELECT string_agg(stage_id || '|' || min_ts, ',')
+                    FROM (
+                        SELECT
+                            CASE
+                                WHEN t LIKE '%co thong tin%' THEN '0'
+                                WHEN t LIKE '%da gui tt%' OR t LIKE '%da gui thong tin%' THEN '1'
+                                WHEN t LIKE '%remind%' THEN '2'
+                                WHEN t LIKE '%quan tam sau%' THEN '3'
+                                WHEN t LIKE '%dong y hoc%' THEN '4'
+                                WHEN t LIKE '%da la hoc vien%' THEN '5'
+                                ELSE NULL
+                            END AS stage_id,
+                            MIN(ts) AS min_ts
+                        FROM (
+                            SELECT
+                                regexp_replace(
+                                    lower(translate(COALESCE(e->>'tag', e->>'name', ''), :vi_src, :vi_dst)),
+                                    '\\s+', ' ', 'g'
+                                ) AS t,
+                                COALESCE(e->>'tagged_at', e->>'inserted_at', '') AS ts
+                            FROM json_array_elements(
+                                CASE WHEN f.tag_timeline IS NOT NULL AND json_typeof(f.tag_timeline) = 'array'
+                                     THEN f.tag_timeline ELSE '[]'::json END
+                            ) AS e
+                            WHERE LOWER(COALESCE(e->>'action', 'add')) NOT IN ('remove', 'delete', 'untag')
+                        ) sub
+                        GROUP BY 1
+                    ) g
+                    WHERE stage_id IS NOT NULL
+                ) AS stage_tl,
+                d.id AS lead_id,
+                d.phone_number,
+                d.page_id,
+                d.first_created_at
+            FROM fact_lead_activities f
+            JOIN dim_leads d ON f.lead_id = d.id
+            WHERE f.conversation_id NOT LIKE 'pzl_g_%'
+              AND d.page_id = ANY(:pids)
+              AND {date_clause}
+            """
+        )
+        rows = db.execute(
+            sql,
+            {
+                "pids": pids,
+                "start": start,
+                "end": end,
+                "start_day": start_day,
+                "end_day": end_day,
+                "vi_src": _VI_SRC,
+                "vi_dst": _VI_DST,
+            },
+        ).fetchall()
+        return rows, True
+
+    q = (
+        db.query(
+            FactLeadActivity.id.label("act_id"),
+            FactLeadActivity.status_tag,
+            FactLeadActivity.assigned_users,
+            FactLeadActivity.contacted_at,
+            FactLeadActivity.contacted_dates.label("contact_days_str"),
+            FactLeadActivity.tag_timeline,
+            DimLead.id.label("lead_id"),
+            DimLead.phone_number,
+            DimLead.page_id,
+            DimLead.first_created_at,
+        )
+        .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+        .filter(~FactLeadActivity.conversation_id.like("pzl_g_%"))
+        .filter(DimLead.page_id.in_(pids))
+    )
+    if norm_cohort == "created":
+        q = q.filter(DimLead.first_created_at.between(start, end))
+    else:
+        q = q.filter(
+            or_(
+                DimLead.first_created_at.between(start, end),
+                FactLeadActivity.contacted_at.between(start, end),
+            )
+        )
+    return q.all(), False
 
 
 def _extract_stage_first_dates(tag_timeline: Any) -> Dict[int, datetime]:
@@ -234,12 +432,15 @@ def _deduplicate_and_build_records(
     now_vn: datetime,
     deal_student_ts_by_phone: Optional[Dict[str, datetime]] = None,
     deal_student_ts_by_lead_id: Optional[Dict[int, datetime]] = None,
+    is_compact: bool = False,
+    start_day: str = "",
+    end_day: str = "",
 ) -> List[Dict[str, Any]]:
     """Gộp các hội thoại trùng SĐT chuẩn hóa thành 1 hành trình khách hàng duy nhất."""
     grouped: Dict[str, List[Any]] = defaultdict(list)
     for r in raw_rows:
         norm_p = normalize_phone(r.phone_number) if r.phone_number else None
-        key = f"ph:{norm_p}" if norm_p else f"cid:{r.conversation_id}"
+        key = f"ph:{norm_p}" if norm_p else f"act:{r.act_id}"
         grouped[key].append(r)
 
     records: List[Dict[str, Any]] = []
@@ -258,11 +459,10 @@ def _deduplicate_and_build_records(
 
         ever_indices: Set[int] = set()
         stage_first_at: Dict[int, datetime] = {}
-        merged_tags: List[str] = []
-        seen_tag_norm: Set[str] = set()
         merged_employees: List[str] = []
         seen_emp_norm: Set[str] = set()
         channels_seen: Set[str] = set()
+        contact_days: Set[str] = set()
 
         is_student_deal = False
         earliest_deal_dt: Optional[datetime] = None
@@ -279,18 +479,18 @@ def _deduplicate_and_build_records(
                 if dt_p and (earliest_deal_dt is None or dt_p < earliest_deal_dt):
                     earliest_deal_dt = dt_p
 
-            ever_indices.update(_extract_stage_indices(r.status_tag, r.tag_timeline, is_student_deal=False))
-            for s_idx, s_dt in _extract_stage_first_dates(r.tag_timeline).items():
-                if s_idx not in stage_first_at or s_dt < stage_first_at[s_idx]:
-                    stage_first_at[s_idx] = s_dt
-
-            if r.status_tag:
-                for t in str(r.status_tag).split(","):
-                    tc = t.strip()
-                    tn = _strip_vi(tc)
-                    if tc and tn not in seen_tag_norm:
-                        seen_tag_norm.add(tn)
-                        merged_tags.append(tc)
+            if is_compact:
+                ever_indices.update(_match_stage_indices_from_text(r.status_tag))
+                tl_indices, tl_first_at = _parse_compact_stage_tl(r.stage_tl)
+                ever_indices.update(tl_indices)
+                for s_idx, s_dt in tl_first_at.items():
+                    if s_idx not in stage_first_at or s_dt < stage_first_at[s_idx]:
+                        stage_first_at[s_idx] = s_dt
+            else:
+                ever_indices.update(_extract_stage_indices(r.status_tag, r.tag_timeline, is_student_deal=False))
+                for s_idx, s_dt in _extract_stage_first_dates(r.tag_timeline).items():
+                    if s_idx not in stage_first_at or s_dt < stage_first_at[s_idx]:
+                        stage_first_at[s_idx] = s_dt
 
             if r.assigned_users:
                 for e in str(r.assigned_users).split(","):
@@ -303,6 +503,17 @@ def _deduplicate_and_build_records(
             cname = resolve_canonical_page_name(r.page_id, fallback=r.page_id or "Khác")
             if cname:
                 channels_seen.add(cname)
+
+            raw_cd = getattr(r, "contact_days_str", None)
+            if raw_cd:
+                for tok in str(raw_cd).split(","):
+                    d = tok.strip()
+                    if d and (not start_day or start_day <= d <= end_day):
+                        contact_days.add(d)
+            if r.contacted_at:
+                cd_last = r.contacted_at.strftime("%Y-%m-%d")
+                if not start_day or start_day <= cd_last <= end_day:
+                    contact_days.add(cd_last)
 
         if is_student_deal:
             ever_indices.add(WON_STAGE_IDX)
@@ -325,30 +536,23 @@ def _deduplicate_and_build_records(
         records.append(
             {
                 "key": key,
+                "act_id": primary.act_id,
                 "lead_id": primary.lead_id,
-                "conversation_id": primary.conversation_id,
-                "customer_id": primary.customer_id,
-                "name": primary.name or "Khách hàng",
                 "phone_number": norm_phone or (primary.phone_number or ""),
                 "page_id": primary.page_id,
                 "page_name": primary_page_name,
-                "merged_channels_count": len(channels_seen),
+                "channels_seen": channels_seen,
                 "assigned_users": assigned_primary,
                 "employees": emp_list,
                 "all_employees": merged_employees or ["Chưa phân công"],
-                "status_tag": ", ".join(merged_tags),
                 "ever_indices": sorted(ever_indices),
                 "stage_first_at": {s_idx: s_dt.strftime("%Y-%m-%d") for s_idx, s_dt in stage_first_at.items()},
+                "contact_days": sorted(contact_days),
                 "highest_stage_idx": highest_idx,
                 "stage_key": FUNNEL_STAGES[highest_idx][0] if highest_idx >= 0 else "untagged",
                 "stage_label": FUNNEL_STAGES[highest_idx][1] if highest_idx >= 0 else "Chưa gắn tag CRM",
                 "last_contact_at": last_dt,
                 "days_since_last_contact": days_since,
-                "pancake_url": build_pancake_url(
-                    conversation_id=primary.conversation_id,
-                    customer_id=primary.customer_id,
-                    page_name_or_id=primary.page_id,
-                ),
             }
         )
 
@@ -366,13 +570,10 @@ def _load_funnel_dataset(
 ) -> List[Dict[str, Any]]:
     norm_scope = _normalize_channel_scope_key(channel_scope)
     norm_cohort = "created" if (cohort_mode or "active").strip().lower() == "created" else "active"
-    cache_key = (
-        start.strftime("%Y-%m-%d"),
-        end.strftime("%Y-%m-%d"),
-        norm_scope,
-        norm_cohort,
-        None,
-    )
+    start_s = start.strftime("%Y-%m-%d")
+    end_s = end.strftime("%Y-%m-%d")
+    cache_key = (start_s, end_s, norm_scope, norm_cohort, None)
+    zalo_all_key = (start_s, end_s, "zalo_all", norm_cohort, None)
     now_ts = time.time()
     records: Optional[List[Dict[str, Any]]] = None
 
@@ -381,83 +582,73 @@ def _load_funnel_dataset(
             cached = _FUNNEL_CACHE.get(cache_key)
             if cached and (now_ts - cached[0]) < _FUNNEL_TTL:
                 records = cached[1]
+            elif norm_scope != "zalo_all":
+                all_cached = _FUNNEL_CACHE.get(zalo_all_key)
+                if all_cached and (now_ts - all_cached[0]) < _FUNNEL_TTL:
+                    target_pages = {t.strip() for t in norm_scope.split(",") if t.strip()}
+                    records = [r for r in all_cached[1] if target_pages.intersection(r["channels_seen"])]
 
     if records is None:
-        now_vn = datetime.now(VN_TZ).replace(tzinfo=None)
-        q = (
-            db.query(
-                FactLeadActivity.conversation_id,
-                FactLeadActivity.status_tag,
-                FactLeadActivity.assigned_users,
-                FactLeadActivity.contacted_at,
-                FactLeadActivity.tag_timeline,
-                DimLead.id.label("lead_id"),
-                DimLead.customer_id,
-                DimLead.name,
-                DimLead.phone_number,
-                DimLead.page_id,
-                DimLead.first_created_at,
-            )
-            .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
-            .filter(~FactLeadActivity.conversation_id.like("pzl_g_%"))
-        )
+        is_owner = False
+        event: Optional[threading.Event] = None
+        if not bypass_cache:
+            with _FUNNEL_LOCK:
+                cached = _FUNNEL_CACHE.get(cache_key)
+                if cached and (time.time() - cached[0]) < _FUNNEL_TTL:
+                    records = cached[1]
+                else:
+                    existing_ev = _FUNNEL_INFLIGHT.get(cache_key)
+                    if existing_ev is not None:
+                        event = existing_ev
+                    else:
+                        event = threading.Event()
+                        _FUNNEL_INFLIGHT[cache_key] = event
+                        is_owner = True
 
-        ch_filter = _resolve_channel_filter(norm_scope)
-        if ch_filter is not None:
-            q = q.filter(ch_filter)
+            if records is None and not is_owner and event is not None:
+                event.wait(timeout=30.0)
+                with _FUNNEL_LOCK:
+                    cached = _FUNNEL_CACHE.get(cache_key)
+                    if cached and (time.time() - cached[0]) < _FUNNEL_TTL:
+                        records = cached[1]
 
-        if norm_cohort == "created":
-            q = q.filter(DimLead.first_created_at.between(start, end))
-        else:
-            q = q.filter(
-                or_(
-                    DimLead.first_created_at.between(start, end),
-                    FactLeadActivity.contacted_at.between(start, end),
+        if records is None:
+            try:
+                now_vn = datetime.now(VN_TZ).replace(tzinfo=None)
+                raw_rows, is_compact = _query_funnel_rows(db, start, end, norm_scope, norm_cohort)
+                (
+                    deal_student_phones,
+                    deal_student_lead_ids,
+                    deal_student_ts_by_phone,
+                    deal_student_ts_by_lead_id,
+                ) = _load_deal_students(db, bypass_cache=bypass_cache)
+
+                records = _deduplicate_and_build_records(
+                    raw_rows,
+                    deal_student_phones,
+                    deal_student_lead_ids,
+                    now_vn,
+                    deal_student_ts_by_phone=deal_student_ts_by_phone,
+                    deal_student_ts_by_lead_id=deal_student_ts_by_lead_id,
+                    is_compact=is_compact,
+                    start_day=start_s,
+                    end_day=end_s,
                 )
-            )
 
-        raw_rows = q.all()
-
-        # Chỉ tải 3 cột scalar từ DealWin (KHÔNG đọc raw_data) để chốt chính xác chặng Đã là học viên + ngày chốt
-        dw_rows = (
-            db.query(DealWin.phone_number, DealWin.dim_lead_id, DealWin.timestamp)
-            .filter(DealWin.is_student == True)
-            .all()
-        )
-        deal_student_phones: Set[str] = set()
-        deal_student_lead_ids: Set[int] = set()
-        deal_student_ts_by_phone: Dict[str, datetime] = {}
-        deal_student_ts_by_lead_id: Dict[int, datetime] = {}
-        for dw_phone, dw_lid, dw_ts in dw_rows:
-            dw_dt = _strip_tz(dw_ts) if dw_ts else None
-            if dw_lid is not None:
-                lid_int = int(dw_lid)
-                deal_student_lead_ids.add(lid_int)
-                if dw_dt and (lid_int not in deal_student_ts_by_lead_id or dw_dt < deal_student_ts_by_lead_id[lid_int]):
-                    deal_student_ts_by_lead_id[lid_int] = dw_dt
-            np = normalize_phone(dw_phone) if dw_phone else None
-            if np:
-                deal_student_phones.add(np)
-                if dw_dt and (np not in deal_student_ts_by_phone or dw_dt < deal_student_ts_by_phone[np]):
-                    deal_student_ts_by_phone[np] = dw_dt
-
-        records = _deduplicate_and_build_records(
-            raw_rows,
-            deal_student_phones,
-            deal_student_lead_ids,
-            now_vn,
-            deal_student_ts_by_phone=deal_student_ts_by_phone,
-            deal_student_ts_by_lead_id=deal_student_ts_by_lead_id,
-        )
-
-        with _FUNNEL_LOCK:
-            if len(_FUNNEL_CACHE) >= _FUNNEL_MAX_KEYS:
-                expired = [k for k, (t, _) in _FUNNEL_CACHE.items() if now_ts - t >= _FUNNEL_TTL]
-                for k in expired:
-                    _FUNNEL_CACHE.pop(k, None)
-                if len(_FUNNEL_CACHE) >= _FUNNEL_MAX_KEYS:
-                    _FUNNEL_CACHE.pop(next(iter(_FUNNEL_CACHE)), None)
-            _FUNNEL_CACHE[cache_key] = (now_ts, records)
+                done_ts = time.time()
+                with _FUNNEL_LOCK:
+                    if len(_FUNNEL_CACHE) >= _FUNNEL_MAX_KEYS:
+                        expired = [k for k, (t, _) in _FUNNEL_CACHE.items() if done_ts - t >= _FUNNEL_TTL]
+                        for k in expired:
+                            _FUNNEL_CACHE.pop(k, None)
+                        if len(_FUNNEL_CACHE) >= _FUNNEL_MAX_KEYS:
+                            _FUNNEL_CACHE.pop(next(iter(_FUNNEL_CACHE)), None)
+                    _FUNNEL_CACHE[cache_key] = (done_ts, records)
+            finally:
+                if is_owner and event is not None:
+                    with _FUNNEL_LOCK:
+                        _FUNNEL_INFLIGHT.pop(cache_key, None)
+                    event.set()
 
     if employee and employee.strip():
         emp_clean = employee.strip()
@@ -646,6 +837,52 @@ def _compute_funnel_metrics(records: List[Dict[str, Any]], ghost_days: int) -> D
     }
 
 
+def _compute_direct_step_rates(
+    group_recs: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Optional[float]], Dict[str, Tuple[int, int]]]:
+    """Tính tỷ lệ nhảy thẳng sang tag kế tiếp cho 6 cặp chuyển chặng trong Ma trận chuyển đổi."""
+    pairs = (
+        ("ctt_to_dgtt", 0, 1),
+        ("dgtt_to_remind", 1, REMIND_STAGE_IDX),
+        ("dgtt_to_qts", 1, QTS_STAGE_IDX),
+        ("remind_to_qts", REMIND_STAGE_IDX, QTS_STAGE_IDX),
+        ("qts_to_dyh", QTS_STAGE_IDX, 4),
+        ("dyh_to_hv", 4, WON_STAGE_IDX),
+    )
+
+    def _reached(hi: int, ever: Set[int], idx: int) -> bool:
+        if hi < 0:
+            return False
+        if idx == REMIND_STAGE_IDX:
+            return REMIND_STAGE_IDX in ever
+        return hi >= idx
+
+    parsed = []
+    for r in group_recs:
+        hi = int(r.get("highest_stage_idx", -1))
+        if hi < 0:
+            continue
+        ever = _record_ever_set(r)
+        parsed.append((hi, ever))
+
+    rates: Dict[str, Optional[float]] = {}
+    counts: Dict[str, Tuple[int, int]] = {}
+    for key, src_idx, dst_idx in pairs:
+        denom = 0
+        hits = 0
+        for hi, ever in parsed:
+            if not _reached(hi, ever, src_idx):
+                continue
+            denom += 1
+            later = sorted(k for k in ever if k > src_idx)
+            next_idx = later[0] if later else (hi if hi > src_idx else None)
+            if next_idx == dst_idx:
+                hits += 1
+        counts[key] = (denom, hits)
+        rates[key] = round(hits / denom * 100.0, 1) if denom > 0 else None
+    return rates, counts
+
+
 def _build_breakdown_rows(
     records: List[Dict[str, Any]],
     ghost_days: int,
@@ -666,6 +903,7 @@ def _build_breakdown_rows(
         bc = _compute_branch_counts(group_recs)
         reached = bc["reached"]
         step_rates = bc["rates"]
+        direct_step_rates, direct_counts = _compute_direct_step_rates(group_recs)
         ghosted_cnt = sum(
             1 for r in group_recs
             if 0 <= r["highest_stage_idx"] <= MAX_NON_WON_IDX and r["days_since_last_contact"] >= ghost_days
@@ -685,6 +923,14 @@ def _build_breakdown_rows(
                 if weakest is None or rate < weakest["rate"]:
                     weakest = {"label": t_label, "rate": rate, "drop_count": denom - num}
 
+        direct_weakest: Optional[Dict[str, Any]] = None
+        for t_key, t_label, _, _ in core_checks:
+            denom, num = direct_counts[t_key]
+            rate = direct_step_rates.get(t_key)
+            if denom >= 3 and rate is not None:
+                if direct_weakest is None or rate < direct_weakest["rate"]:
+                    direct_weakest = {"label": t_label, "rate": rate, "drop_count": denom - num}
+
         overall_cr = round(reached[WON_STAGE_IDX] / reached[0] * 100.0, 1) if reached[0] > 0 else 0.0
         rows_out.append(
             {
@@ -692,9 +938,11 @@ def _build_breakdown_rows(
                 "in_funnel": reached[0],
                 "stage_counts": {FUNNEL_STAGES[i][0]: reached[i] for i in range(len(FUNNEL_STAGES))},
                 "step_rates": step_rates,
+                "direct_step_rates": direct_step_rates,
                 "overall_cr_pct": overall_cr,
                 "ghosted_count": ghosted_cnt,
                 "weakest_transition": weakest,
+                "direct_weakest_transition": direct_weakest,
             }
         )
 
@@ -1011,6 +1259,39 @@ def _compute_tag_trend(
     return [daily[k] for k in sorted(daily.keys())]
 
 
+def _compute_care_trend(
+    records: List[Dict[str, Any]],
+    start: datetime,
+    end: datetime,
+) -> List[Dict[str, Any]]:
+    """Đếm số khách DUY NHẤT có tag (chặng cao nhất hiện tại) được nhắn theo từng ngày trong [start, end]."""
+    start_day = start.date()
+    end_day = end.date()
+    if end_day < start_day:
+        return []
+
+    stage_keys = [s_key for s_key, _, _ in FUNNEL_STAGES]
+    daily: Dict[str, Dict[str, Any]] = {}
+    cur = start_day
+    while cur <= end_day:
+        d_str = cur.strftime("%Y-%m-%d")
+        row: Dict[str, Any] = {"date": d_str}
+        for sk in stage_keys:
+            row[sk] = 0
+        daily[d_str] = row
+        cur += timedelta(days=1)
+
+    for r in records:
+        hi = r["highest_stage_idx"]
+        if 0 <= hi < len(stage_keys):
+            sk = stage_keys[hi]
+            for d_str in r.get("contact_days") or ():
+                if d_str in daily:
+                    daily[d_str][sk] += 1
+
+    return [daily[k] for k in sorted(daily.keys())]
+
+
 @router.get("/summary")
 def get_conversion_funnel_summary(
     start_date: Optional[datetime] = None,
@@ -1051,6 +1332,7 @@ def get_conversion_funnel_summary(
             filtered_records, metrics["kpis"], metrics["stages"], by_channel, by_employee, ghost_days
         )
         tag_trend = _compute_tag_trend(filtered_records, start, end)
+        care_trend = _compute_care_trend(filtered_records, start, end)
         stage_transitions = _compute_stage_transitions(filtered_records, ghost_days)
         saved_ai_why = _load_saved_ai_why(db)
 
@@ -1066,6 +1348,7 @@ def get_conversion_funnel_summary(
             **metrics,
             "stage_transitions": stage_transitions,
             "tag_trend": tag_trend,
+            "care_trend": care_trend,
             "ghost_aging_by_stage": ghost_aging_by_stage,
             "why_insights": why_insights,
             "saved_ai_why": saved_ai_why,
@@ -1138,9 +1421,20 @@ def analyze_conversion_funnel_why(
             candidates = [r for r in records if r["stage_key"] == resolved_stage_key]
         candidates.sort(key=lambda x: x["days_since_last_contact"])
         sample_recs = candidates[:18]
-        conv_ids = [r["conversation_id"] for r in sample_recs if r.get("conversation_id")]
+        act_ids = [r["act_id"] for r in sample_recs if r.get("act_id")]
 
-        # CHỈ kéo payload["messages"] (tuyệt đối không kéo full RawConversation.payload để giữ thấp Neon Egress)
+        # Tra cứu conversation_id chỉ cho đúng <=18 mẫu, rồi CHỈ kéo payload["messages"]
+        act_to_conv: Dict[int, str] = {}
+        if act_ids:
+            for a_id, c_id in (
+                db.query(FactLeadActivity.id, FactLeadActivity.conversation_id)
+                .filter(FactLeadActivity.id.in_(act_ids))
+                .all()
+            ):
+                if c_id:
+                    act_to_conv[int(a_id)] = c_id
+        conv_ids = list(act_to_conv.values())
+
         raw_msgs_map: Dict[str, Any] = {}
         if conv_ids:
             q_rows = (
@@ -1160,7 +1454,8 @@ def analyze_conversion_funnel_why(
         transcript_blocks: List[str] = []
 
         for idx, rec in enumerate(sample_recs, start=1):
-            msgs = raw_msgs_map.get(rec["conversation_id"])
+            conv_id = act_to_conv.get(rec["act_id"])
+            msgs = raw_msgs_map.get(conv_id) if conv_id else None
             if isinstance(msgs, str):
                 try:
                     msgs = json.loads(msgs)
@@ -1312,96 +1607,3 @@ def analyze_conversion_funnel_why(
     except Exception as exc:
         logger.exception(f"conversion_funnel ai-why-insight failed: {exc}")
         raise HTTPException(status_code=500, detail=f"Lỗi phân tích nguyên nhân AI: {str(exc)[:180]}")
-
-
-@router.get("/leads")
-def get_conversion_funnel_leads(
-    start_date: Optional[datetime] = None,
-    end_date: Optional[datetime] = None,
-    channel_scope: str = Query(default="zalo_all"),
-    cohort_mode: str = Query(default="active"),
-    employee: Optional[str] = None,
-    ghost_days: int = Query(default=7, ge=1, le=90),
-    stage_key: str = Query(default="all"),
-    only_ghosted: bool = Query(default=True),
-    search: Optional[str] = None,
-    page: int = Query(default=1, ge=1),
-    size: int = Query(default=20, ge=1, le=100),
-    db: Session = Depends(get_db),
-):
-    try:
-        start, end = resolve_period(start_date, end_date)
-        records = _load_funnel_dataset(
-            db, start, end, channel_scope, cohort_mode, employee=employee, bypass_cache=False
-        )
-
-        s_key = (stage_key or "all").strip()
-        q_search = _strip_vi(search) if search and search.strip() else ""
-
-        matched: List[Dict[str, Any]] = []
-        for r in records:
-            hi = r["highest_stage_idx"]
-            is_ghosted = 0 <= hi <= MAX_NON_WON_IDX and r["days_since_last_contact"] >= ghost_days
-
-            if s_key == "untagged":
-                if hi >= 0:
-                    continue
-            elif s_key != "all":
-                if r["stage_key"] != s_key:
-                    continue
-            else:
-                if only_ghosted and hi < 0:
-                    continue
-
-            if only_ghosted and s_key not in ("da_la_hoc_vien", "untagged"):
-                if not is_ghosted:
-                    continue
-
-            if q_search:
-                name_n = _strip_vi(r["name"])
-                phone_n = _strip_vi(r["phone_number"])
-                if q_search not in name_n and q_search not in phone_n:
-                    continue
-
-            matched.append({**r, "is_ghosted": is_ghosted})
-
-        # Ưu tiên khách im lặng lâu nhất lên đầu để Admin/Sale xử lý trước
-        matched.sort(key=lambda x: x["days_since_last_contact"], reverse=True)
-
-        total = len(matched)
-        total_pages = max(1, (total + size - 1) // size)
-        page_rows = matched[(page - 1) * size : page * size]
-
-        items = [
-            {
-                "lead_id": r["lead_id"],
-                "conversation_id": r["conversation_id"],
-                "name": r["name"],
-                "phone_number": r["phone_number"],
-                "page_name": r["page_name"],
-                "merged_channels_count": r["merged_channels_count"],
-                "assigned_users": r["assigned_users"],
-                "stage_key": r["stage_key"],
-                "stage_label": r["stage_label"],
-                "status_tag": r["status_tag"],
-                "last_contact_at": r["last_contact_at"].strftime("%Y-%m-%d %H:%M:%S") if r["last_contact_at"] else None,
-                "days_since_last_contact": r["days_since_last_contact"],
-                "is_ghosted": r["is_ghosted"],
-                "pancake_url": r["pancake_url"],
-            }
-            for r in page_rows
-        ]
-
-        return {
-            "total": total,
-            "page": page,
-            "size": size,
-            "total_pages": total_pages,
-            "ghost_days": ghost_days,
-            "items": items,
-        }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception(f"conversion_funnel leads failed: {exc}")
-        raise HTTPException(status_code=500, detail=f"Lỗi tải danh sách khách theo chặng: {str(exc)[:180]}")

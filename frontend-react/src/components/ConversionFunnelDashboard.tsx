@@ -2,14 +2,8 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { format, subDays, startOfMonth } from 'date-fns';
 import {
   RefreshCw,
-  Search,
-  ExternalLink,
-  Copy,
-  Check,
   Calendar,
   ArrowRight,
-  ChevronLeft,
-  ChevronRight,
   Sparkles,
   Loader2,
   AlertCircle,
@@ -31,16 +25,12 @@ import {
 } from 'recharts';
 import {
   fetchConversionFunnelSummary,
-  fetchConversionFunnelLeads,
   analyzeConversionFunnelWhy,
   isAbortError,
   type ConversionFunnelSummaryResponse,
-  type ConversionFunnelLeadItem,
   type ConversionFunnelBreakdownRow,
   type ConversionFunnelAiWhyResponse,
 } from '../services/api';
-import { copyToClipboard, safeFormatDate, toSafeHttpUrl } from '../utils/format';
-import { showAppToast } from '../utils/toast';
 import { ErrorBanner } from './ErrorBanner';
 import { MultiPageSelect } from './MultiPageSelect';
 
@@ -50,16 +40,6 @@ interface ConversionFunnelDashboardProps {
 
 // Cohesive Navy → EzTech Blue tonal progression (amber for optional Remind branch, emerald for won)
 const STAGE_BAR_HEX = ['#0A1F44', '#163A7A', '#D97706', '#1E5BD6', '#4F7BE8', '#059669'];
-
-const STAGE_BADGE_COLORS: Record<string, string> = {
-  co_thong_tin: 'bg-slate-100 text-slate-700 border-slate-200',
-  da_gui_tt: 'bg-blue-50 text-blue-700 border-blue-200',
-  remind: 'bg-amber-50 text-amber-800 border-amber-200',
-  quan_tam_sau: 'bg-sky-50 text-sky-700 border-sky-200',
-  dong_y_hoc: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-  da_la_hoc_vien: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  untagged: 'bg-slate-50 text-slate-500 border-slate-200',
-};
 
 const SHORT_STAGE_LABELS: Record<string, string> = {
   co_thong_tin: 'Có TT',
@@ -110,9 +90,11 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
 
   // Breakdown order: Page/Kênh FIRST -> Nhân viên SECOND
   const [breakdownTab, setBreakdownTab] = useState<'channel' | 'employee'>('channel');
+  const [matrixRateMode, setMatrixRateMode] = useState<'cumulative' | 'direct'>('cumulative');
 
   // Single-select tag trend filter ('all' shows all lines; picking a tag isolates only that tag)
   const [selectedTrendTag, setSelectedTrendTag] = useState<string>('all');
+  const [selectedCareTag, setSelectedCareTag] = useState<string>('all');
 
   // Inline stage transition expansion on funnel (does NOT scroll to bottom table)
   const [expandedFunnelStage, setExpandedFunnelStage] = useState<string | null>(null);
@@ -123,28 +105,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
   const [loadingAi, setLoadingAi] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
-  // Drill-down leads state
-  const [selectedStageKey, setSelectedStageKey] = useState<string>('all');
-  const [onlyGhosted, setOnlyGhosted] = useState<boolean>(true);
-  const [searchInput, setSearchInput] = useState<string>('');
-  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
-  const [page, setPage] = useState<number>(1);
-  const [leads, setLeads] = useState<ConversionFunnelLeadItem[]>([]);
-  const [leadsTotal, setLeadsTotal] = useState<number>(0);
-  const [leadsTotalPages, setLeadsTotalPages] = useState<number>(1);
-  const [loadingLeads, setLoadingLeads] = useState<boolean>(false);
-  const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
-
-  const drillRef = useRef<HTMLDivElement | null>(null);
   const bypassNextRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      setDebouncedSearch(searchInput.trim());
-      setPage(1);
-    }, 300);
-    return () => window.clearTimeout(t);
-  }, [searchInput]);
 
   const loadSummary = useCallback(
     async (signal?: AbortSignal) => {
@@ -190,46 +151,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
     return () => ctrl.abort();
   }, [loadSummary]);
 
-  const loadLeads = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoadingLeads(true);
-      try {
-        const res = await fetchConversionFunnelLeads(
-          {
-            start_date: startDate,
-            end_date: endDate,
-            channel_scope: channelScope,
-            cohort_mode: cohortMode,
-            employee: employee || undefined,
-            ghost_days: ghostDays,
-            stage_key: selectedStageKey,
-            only_ghosted: onlyGhosted,
-            search: debouncedSearch || undefined,
-            page,
-            size: 20,
-          },
-          { signal }
-        );
-        if (signal?.aborted) return;
-        setLeads(res.items || []);
-        setLeadsTotal(res.total || 0);
-        setLeadsTotalPages(Math.max(1, res.total_pages || 1));
-      } catch (err: any) {
-        if (isAbortError(err) || signal?.aborted) return;
-        showAppToast(err?.response?.data?.detail || 'Không thể tải danh sách khách theo chặng.', 'error');
-      } finally {
-        if (!signal?.aborted) setLoadingLeads(false);
-      }
-    },
-    [startDate, endDate, channelScope, cohortMode, employee, ghostDays, selectedStageKey, onlyGhosted, debouncedSearch, page]
-  );
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    void loadLeads(ctrl.signal);
-    return () => ctrl.abort();
-  }, [loadLeads]);
-
   const handleRunAiWhy = async (forceRefresh = false) => {
     setLoadingAi(true);
     setAiError(null);
@@ -269,30 +190,11 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
       setStartDate(format(subDays(now, 89), 'yyyy-MM-dd'));
       setEndDate(today);
     }
-    setPage(1);
-  };
-
-  const handleSelectStageAndScroll = (stageKey: string, ghostOnly?: boolean) => {
-    setSelectedStageKey(stageKey);
-    if (typeof ghostOnly === 'boolean') setOnlyGhosted(ghostOnly);
-    setPage(1);
-    window.requestAnimationFrame(() => {
-      drillRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
   };
 
   const handleRefresh = () => {
     bypassNextRef.current = true;
     void loadSummary();
-    void loadLeads();
-  };
-
-  const handleCopyPhone = async (phone: string) => {
-    const ok = await copyToClipboard(phone);
-    if (ok) {
-      setCopiedPhone(phone);
-      window.setTimeout(() => setCopiedPhone((p) => (p === phone ? null : p)), 1500);
-    }
   };
 
   const kpis = summary?.kpis;
@@ -350,6 +252,27 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
     return totals;
   }, [summary?.tag_trend]);
 
+  const careTrendData = useMemo(
+    () =>
+      (summary?.care_trend || []).map((pt) => ({
+        ...pt,
+        label: pt.date.slice(5).split('-').reverse().join('/'),
+        fullDate: pt.date.split('-').reverse().join('/'),
+      })),
+    [summary?.care_trend]
+  );
+
+  const careTrendTotals = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const s of TAG_TREND_SERIES) totals[s.key] = 0;
+    for (const pt of summary?.care_trend || []) {
+      for (const s of TAG_TREND_SERIES) {
+        totals[s.key] += pt[s.key] || 0;
+      }
+    }
+    return totals;
+  }, [summary?.care_trend]);
+
   const benchmarkChartData = useMemo(() => {
     return breakdownRows
       .filter((r) => r.in_funnel >= 3)
@@ -396,7 +319,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
               selected={selectedScopeTokens}
               onChange={(next) => {
                 setChannelScope(next.length > 0 ? next.join(',') : 'zalo_all');
-                setPage(1);
               }}
               defaultLabel="Tất cả kênh Zalo"
               presets={scopePresets}
@@ -413,7 +335,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
               value={employee}
               onChange={(e) => {
                 setEmployee(e.target.value);
-                setPage(1);
               }}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200/90 text-xs font-medium bg-white text-navy hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech cursor-pointer"
             >
@@ -450,7 +371,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                 onChange={(e) => {
                   setStartDate(e.target.value);
                   setActiveDatePreset('custom');
-                  setPage(1);
                 }}
                 className="bg-transparent text-xs font-mono font-medium text-navy focus:outline-none cursor-pointer tabular-nums"
               />
@@ -463,7 +383,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                 onChange={(e) => {
                   setEndDate(e.target.value);
                   setActiveDatePreset('custom');
-                  setPage(1);
                 }}
                 className="bg-transparent text-xs font-mono font-medium text-navy focus:outline-none cursor-pointer tabular-nums"
               />
@@ -498,7 +417,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                 type="button"
                 onClick={() => {
                   setCohortMode('active');
-                  setPage(1);
                 }}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                   cohortMode === 'active' ? 'bg-white text-navy shadow-sm' : 'text-slate-500 hover:text-navy'
@@ -510,7 +428,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                 type="button"
                 onClick={() => {
                   setCohortMode('created');
-                  setPage(1);
                 }}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                   cohortMode === 'created' ? 'bg-white text-navy shadow-sm' : 'text-slate-500 hover:text-navy'
@@ -529,7 +446,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                     type="button"
                     onClick={() => {
                       setGhostDays(d);
-                      setPage(1);
                     }}
                     className={`px-2 py-1 rounded-md text-[11px] font-semibold tabular-nums transition-colors cursor-pointer ${
                       ghostDays === d ? 'bg-white text-rose-700 shadow-sm' : 'text-slate-500 hover:text-navy'
@@ -553,14 +469,10 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
           <div className="text-2xl font-bold text-navy tabular-nums">
             {loadingSummary ? '—' : (kpis?.total_in_funnel || 0).toLocaleString()}
           </div>
-          <button
-            type="button"
-            onClick={() => handleSelectStageAndScroll('untagged', false)}
-            className="text-left text-[11px] text-slate-500 hover:text-eztech transition-colors cursor-pointer tabular-nums mt-0.5"
-          >
+          <div className="text-left text-[11px] text-slate-500 tabular-nums mt-0.5">
             Chưa gắn tag: <span className="font-semibold text-navy">{(kpis?.total_untagged || 0).toLocaleString()}</span>
             {why && why.untagged_pct > 0 ? ` (${why.untagged_pct}%)` : ''}
-          </button>
+          </div>
         </div>
 
         <div className="p-4 flex flex-col gap-1">
@@ -594,11 +506,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => handleSelectStageAndScroll(kpis?.top_ghost_stage?.key || 'all', true)}
-          className="text-left p-4 flex flex-col gap-1 hover:bg-slate-50/80 transition-colors cursor-pointer"
-        >
+        <div className="p-4 flex flex-col gap-1">
           <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
             Đang bị Ghost (&ge;{ghostDays}d)
           </span>
@@ -612,7 +520,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
               ? `Nhiều nhất: ${kpis.top_ghost_stage.label}`
               : 'Không có khách quá hạn'}
           </div>
-        </button>
+        </div>
       </div>
 
       {/* 3. Visual Row 1: Branching 6-Stage Funnel (7 cols) + Recharts Ghost Aging Stacked BarChart (5 cols) */}
@@ -741,13 +649,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                           <span className="font-semibold text-navy tabular-nums">
                             Từ <span className="text-eztech">{st.label}</span> ({tr.base_count.toLocaleString()} khách)
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => handleSelectStageAndScroll(st.key, true)}
-                            className="text-[11px] font-semibold text-eztech hover:underline cursor-pointer"
-                          >
-                            Xem danh sách dưới →
-                          </button>
                         </div>
 
                         <div className="space-y-1.5">
@@ -822,10 +723,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                     data={ghostAgingData}
                     margin={{ top: 12, right: 12, left: -12, bottom: 4 }}
                     maxBarSize={48}
-                    onClick={(state: any) => {
-                      const stageKey = state?.activePayload?.[0]?.payload?.stage_key;
-                      if (stageKey) handleSelectStageAndScroll(stageKey, true);
-                    }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                     <XAxis dataKey="short_label" tick={{ fontSize: 11, fill: '#475569' }} axisLine={false} tickLine={false} />
@@ -880,7 +777,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                       stroke="#FFFFFF"
                       strokeWidth={1}
                       radius={!hasMidGhost && !hasColdGhost ? [4, 4, 0, 0] : [0, 0, 0, 0]}
-                      className="cursor-pointer"
                     />
                     {hasMidGhost && (
                       <Bar
@@ -891,7 +787,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                         stroke="#FFFFFF"
                         strokeWidth={1}
                         radius={!hasColdGhost ? [4, 4, 0, 0] : [0, 0, 0, 0]}
-                        className="cursor-pointer"
                       />
                     )}
                     {hasColdGhost && (
@@ -903,7 +798,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                         stroke="#FFFFFF"
                         strokeWidth={1}
                         radius={[4, 4, 0, 0]}
-                        className="cursor-pointer"
                       />
                     )}
                   </BarChart>
@@ -911,15 +805,10 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
               </div>
               <div className="grid grid-cols-5 gap-1 pt-2 border-t border-slate-100 text-center tabular-nums">
                 {ghostAgingData.map((d) => (
-                  <button
-                    key={d.stage_key}
-                    type="button"
-                    onClick={() => handleSelectStageAndScroll(d.stage_key, true)}
-                    className="rounded-md py-1 hover:bg-slate-50 transition-colors cursor-pointer"
-                  >
+                  <div key={d.stage_key} className="rounded-md py-1">
                     <div className="text-[10px] text-slate-500 truncate">{d.short_label}</div>
                     <div className="text-[11px] font-mono font-bold text-navy">{(d.total_ghost || 0).toLocaleString()}</div>
-                  </button>
+                  </div>
                 ))}
               </div>
             </>
@@ -1019,6 +908,98 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
         )}
       </div>
 
+      {/* 3c. Daily Care Trend LineChart (unique customers by highest tag messaged per day) */}
+      <div className="bg-white rounded-xl border border-slate-200/80 shadow-card p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-navy">Xu hướng chăm sóc theo ngày</h3>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedCareTag('all')}
+              className={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
+                selectedCareTag === 'all'
+                  ? 'bg-navy border-navy text-white'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              Tất cả
+            </button>
+            {TAG_TREND_SERIES.map((s) => {
+              const active = selectedCareTag === s.key;
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => setSelectedCareTag((prev) => (prev === s.key ? 'all' : s.key))}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer tabular-nums ${
+                    active
+                      ? 'bg-eztech-light border-eztech text-navy font-semibold'
+                      : selectedCareTag === 'all'
+                      ? 'bg-white border-slate-300 text-navy hover:bg-slate-50'
+                      : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-navy'
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <span>{s.label}</span>
+                  <span className="font-mono font-semibold text-slate-500">
+                    {(careTrendTotals[s.key] || 0).toLocaleString()}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {careTrendData.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-400">
+            {loadingSummary ? 'Đang tải...' : 'Không có dữ liệu chăm sóc trong kỳ lọc.'}
+          </div>
+        ) : (
+          <div className="h-[260px]">
+            <ResponsiveContainer width="100%" height={260}>
+              <LineChart data={careTrendData} margin={{ top: 8, right: 16, left: -12, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: '#64748B' }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={16}
+                />
+                <YAxis
+                  tick={{ fontSize: 11, fill: '#64748B' }}
+                  axisLine={false}
+                  tickLine={false}
+                  allowDecimals={false}
+                />
+                <Tooltip
+                  labelFormatter={(_lbl: any, payload: any) => payload?.[0]?.payload?.fullDate || ''}
+                  contentStyle={{ borderRadius: 10, border: '1px solid #E2E8F0', fontSize: 12 }}
+                />
+                {TAG_TREND_SERIES.map((s) =>
+                  selectedCareTag === 'all' || selectedCareTag === s.key ? (
+                    <Line
+                      key={s.key}
+                      type="monotone"
+                      dataKey={s.key}
+                      name={s.label}
+                      stroke={s.color}
+                      strokeWidth={2}
+                      strokeDasharray={s.dashed ? '4 3' : undefined}
+                      dot={false}
+                      activeDot={{ r: 4 }}
+                    />
+                  ) : null
+                )}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </div>
+
       {/* 4. Root-Cause Insights ("Tại sao?"): Left Quantitative + Benchmark BarChart, Right AI Analyzer */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left: Quantitative Signals + Recharts Benchmark Chart */}
@@ -1033,21 +1014,12 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
             ) : (
               <div className="divide-y divide-slate-100">
                 {why.diagnostics.map((d) => (
-                  <div key={d.id} className="py-2.5 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${SEVERITY_DOT[d.severity] || 'bg-eztech'}`} />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-navy">{d.title}</div>
-                        <div className="text-[11px] text-slate-500 leading-relaxed mt-0.5">{d.detail}</div>
-                      </div>
+                  <div key={d.id} className="py-2.5 first:pt-0 last:pb-0 flex items-start gap-2.5">
+                    <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${SEVERITY_DOT[d.severity] || 'bg-eztech'}`} />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-navy">{d.title}</div>
+                      <div className="text-[11px] text-slate-500 leading-relaxed mt-0.5">{d.detail}</div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectStageAndScroll(d.filter_stage_key, d.filter_only_ghosted)}
-                      className="shrink-0 px-2.5 py-1 rounded-md text-[11px] font-semibold text-eztech bg-eztech-light hover:bg-eztech hover:text-white transition-colors cursor-pointer"
-                    >
-                      {d.action_label}
-                    </button>
                   </div>
                 ))}
               </div>
@@ -1271,25 +1243,47 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
       <div className="bg-white rounded-xl border border-slate-200/80 shadow-card overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-navy">Ma trận chuyển đổi</h3>
-          <div className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/70">
-            <button
-              type="button"
-              onClick={() => setBreakdownTab('channel')}
-              className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                breakdownTab === 'channel' ? 'bg-navy text-white shadow-sm' : 'text-slate-600 hover:text-navy'
-              }`}
-            >
-              Theo Zalo
-            </button>
-            <button
-              type="button"
-              onClick={() => setBreakdownTab('employee')}
-              className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                breakdownTab === 'employee' ? 'bg-navy text-white shadow-sm' : 'text-slate-600 hover:text-navy'
-              }`}
-            >
-              Theo Nhân viên
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/70">
+              <button
+                type="button"
+                onClick={() => setMatrixRateMode('cumulative')}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  matrixRateMode === 'cumulative' ? 'bg-white text-navy shadow-sm' : 'text-slate-600 hover:text-navy'
+                }`}
+              >
+                Tỷ lệ chặng
+              </button>
+              <button
+                type="button"
+                onClick={() => setMatrixRateMode('direct')}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  matrixRateMode === 'direct' ? 'bg-white text-navy shadow-sm' : 'text-slate-600 hover:text-navy'
+                }`}
+              >
+                Tỷ lệ thẳng
+              </button>
+            </div>
+            <div className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200/70">
+              <button
+                type="button"
+                onClick={() => setBreakdownTab('channel')}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  breakdownTab === 'channel' ? 'bg-navy text-white shadow-sm' : 'text-slate-600 hover:text-navy'
+                }`}
+              >
+                Theo Zalo
+              </button>
+              <button
+                type="button"
+                onClick={() => setBreakdownTab('employee')}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  breakdownTab === 'employee' ? 'bg-navy text-white shadow-sm' : 'text-slate-600 hover:text-navy'
+                }`}
+              >
+                Theo Nhân viên
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1320,7 +1314,12 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                   </td>
                 </tr>
               ) : (
-                breakdownRows.map((row) => (
+                breakdownRows.map((row) => {
+                  const activeRates =
+                    matrixRateMode === 'direct' ? (row.direct_step_rates || row.step_rates) : row.step_rates;
+                  const activeWeakest =
+                    matrixRateMode === 'direct' ? (row.direct_weakest_transition ?? null) : row.weakest_transition;
+                  return (
                   <tr key={row.name} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-2.5 px-4 whitespace-nowrap">
                       <button
@@ -1331,7 +1330,6 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                           } else {
                             setEmployee(row.name);
                           }
-                          setPage(1);
                         }}
                         className="font-semibold text-navy hover:text-eztech hover:underline cursor-pointer"
                       >
@@ -1342,7 +1340,7 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                       {row.in_funnel.toLocaleString()}
                     </td>
                     {(['ctt_to_dgtt', 'dgtt_to_remind', 'dgtt_to_qts', 'remind_to_qts', 'qts_to_dyh', 'dyh_to_hv'] as const).map((k) => {
-                      const val = row.step_rates[k];
+                      const val = activeRates[k];
                       return (
                         <td key={k} className="py-2.5 px-3 text-center tabular-nums">
                           {val === null || val === undefined ? (
@@ -1364,222 +1362,20 @@ export const ConversionFunnelDashboard: React.FC<ConversionFunnelDashboardProps>
                       </span>
                     </td>
                     <td className="py-2.5 px-4 whitespace-nowrap">
-                      {row.weakest_transition ? (
+                      {activeWeakest ? (
                         <span className="text-[11px] font-medium text-rose-700 tabular-nums">
-                          {row.weakest_transition.label} ({row.weakest_transition.rate}%)
+                          {activeWeakest.label} ({activeWeakest.rate}%)
                         </span>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* 6. Drill-down Stuck / Ghosted Customers */}
-      <div ref={drillRef} className="bg-white rounded-xl border border-slate-200/80 shadow-card overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-100 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-sm font-semibold text-navy">
-              Danh sách khách đang vướng / bị Ghost ({leadsTotal.toLocaleString()})
-            </h3>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-navy cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={onlyGhosted}
-                  onChange={(e) => {
-                    setOnlyGhosted(e.target.checked);
-                    setPage(1);
-                  }}
-                  className="rounded border-slate-300 text-rose-600 focus:ring-rose-500"
-                />
-                <span>Chỉ khách Ghost (&ge;{ghostDays}d)</span>
-              </label>
-
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Tìm tên / SĐT..."
-                  className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-eztech/20 text-navy w-48"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              { key: 'all', label: 'Tất cả chặng' },
-              { key: 'co_thong_tin', label: 'Có thông tin' },
-              { key: 'da_gui_tt', label: 'Đã gửi TT' },
-              { key: 'remind', label: 'Remind' },
-              { key: 'quan_tam_sau', label: 'Quan tâm sâu' },
-              { key: 'dong_y_hoc', label: 'Đồng ý học' },
-              { key: 'da_la_hoc_vien', label: 'Đã là học viên' },
-              { key: 'untagged', label: 'Chưa gắn tag CRM' },
-            ].map((pill) => (
-              <button
-                key={pill.key}
-                type="button"
-                onClick={() => {
-                  setSelectedStageKey(pill.key);
-                  if (pill.key === 'da_la_hoc_vien' || pill.key === 'untagged') {
-                    setOnlyGhosted(false);
-                  }
-                  setPage(1);
-                }}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
-                  selectedStageKey === pill.key
-                    ? 'bg-navy text-white border-navy'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {pill.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50/80 text-slate-500 text-[11px] uppercase tracking-wider border-b border-slate-200/70">
-                <th className="py-2.5 px-4 font-semibold">Khách hàng</th>
-                <th className="py-2.5 px-3 font-semibold">Kênh chính</th>
-                <th className="py-2.5 px-3 font-semibold">Nhân viên</th>
-                <th className="py-2.5 px-3 font-semibold">Chặng hiện tại</th>
-                <th className="py-2.5 px-3 font-semibold">Tag đầy đủ</th>
-                <th className="py-2.5 px-3 font-semibold">Tương tác cuối</th>
-                <th className="py-2.5 px-4 text-right font-semibold">Thao tác</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loadingLeads ? (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
-                    Đang tải danh sách khách hàng...
-                  </td>
-                </tr>
-              ) : leads.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
-                    Không có khách hàng phù hợp với bộ lọc hiện tại.
-                  </td>
-                </tr>
-              ) : (
-                leads.map((item) => {
-                  const safeUrl = toSafeHttpUrl(item.pancake_url);
-                  const isCopied = copiedPhone === item.phone_number;
-                  return (
-                    <tr key={`${item.conversation_id}-${item.lead_id}`} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-4">
-                        <div className="font-semibold text-navy">{item.name}</div>
-                        <div className="flex items-center gap-1.5 text-[11px] font-mono text-eztech">
-                          <span>{item.phone_number || 'Chưa có SĐT'}</span>
-                          {item.phone_number && (
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyPhone(item.phone_number)}
-                              className="text-slate-400 hover:text-navy cursor-pointer"
-                              aria-label="Sao chép SĐT"
-                            >
-                              {isCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="inline-block px-2 py-0.5 rounded bg-slate-50 border border-slate-200 text-slate-700 font-medium">
-                          {item.page_name}
-                        </span>
-                        {item.merged_channels_count > 1 && (
-                          <span className="ml-1 px-1.5 py-0.5 rounded bg-eztech-light text-eztech text-[10px] font-semibold">
-                            +{item.merged_channels_count - 1}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-navy whitespace-nowrap">{item.assigned_users}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                            STAGE_BADGE_COLORS[item.stage_key] || STAGE_BADGE_COLORS.untagged
-                          }`}
-                        >
-                          {item.stage_label}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 max-w-[220px]">
-                        <div className="text-[11px] text-slate-600 truncate" title={item.status_tag}>
-                          {item.status_tag || '—'}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <div className="font-mono text-[11px] text-slate-600 tabular-nums">
-                          {safeFormatDate(item.last_contact_at, 'dd/MM/yyyy HH:mm', 'Chưa rõ')}
-                        </div>
-                        <span
-                          className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10.5px] font-semibold tabular-nums ${
-                            item.is_ghosted
-                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                              : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {item.days_since_last_contact} ngày trước
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        {safeUrl && (
-                          <a
-                            href={safeUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-eztech-light text-eztech hover:bg-eztech hover:text-white border border-eztech-border transition-colors"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            <span>Mở Pancake</span>
-                          </a>
-                        )}
-                      </td>
-                    </tr>
                   );
                 })
               )}
             </tbody>
           </table>
-        </div>
-
-        <div className="px-5 py-3 bg-slate-50/50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-          <span className="tabular-nums">
-            Trang <b className="text-navy">{page}</b> / <b className="text-navy">{leadsTotalPages}</b> ({leadsTotal.toLocaleString()} khách)
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={page <= 1 || loadingLeads}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-navy disabled:opacity-40 cursor-pointer"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>Trước</span>
-            </button>
-            <button
-              type="button"
-              disabled={page >= leadsTotalPages || loadingLeads}
-              onClick={() => setPage((p) => Math.min(leadsTotalPages, p + 1))}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-navy disabled:opacity-40 cursor-pointer"
-            >
-              <span>Sau</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
         </div>
       </div>
     </div>

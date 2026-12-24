@@ -785,7 +785,6 @@ def clear_remind_cache() -> None:
 
 
 register_post_message_hook(clear_remind_cache)
-register_post_message_hook(clear_conversion_funnel_cache)
 
 def _fetch_tag_timelines(db: Session, conv_ids: List[str]) -> Dict[str, List[dict]]:
     """Chỉ tải cột JSON tag_timeline cho đúng 15-20 hội thoại hiển thị trên trang hiện tại (tiết kiệm 99.9% Egress)."""

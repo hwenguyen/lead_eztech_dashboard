@@ -2976,9 +2976,11 @@ export interface ConversionFunnelBreakdownRow {
   in_funnel: number;
   stage_counts: Record<string, number>;
   step_rates: Record<string, number | null>;
+  direct_step_rates?: Record<string, number | null>;
   overall_cr_pct: number;
   ghosted_count: number;
   weakest_transition: { label: string; rate: number; drop_count: number } | null;
+  direct_weakest_transition?: { label: string; rate: number; drop_count: number } | null;
 }
 
 export interface ConversionFunnelStageTransition {
@@ -3114,37 +3116,12 @@ export interface ConversionFunnelSummaryResponse {
   branch_transitions?: ConversionFunnelBranchTransitions;
   stage_transitions?: Record<string, ConversionFunnelStageTransition>;
   tag_trend?: ConversionFunnelTagTrendPoint[];
+  care_trend?: ConversionFunnelTagTrendPoint[];
   ghost_aging_by_stage?: ConversionFunnelGhostAging[];
   why_insights?: ConversionFunnelWhyInsights;
   saved_ai_why?: ConversionFunnelAiWhyResponse | null;
   by_channel: ConversionFunnelBreakdownRow[];
   by_employee: ConversionFunnelBreakdownRow[];
-}
-
-export interface ConversionFunnelLeadItem {
-  lead_id: number;
-  conversation_id: string;
-  name: string;
-  phone_number: string;
-  page_name: string;
-  merged_channels_count: number;
-  assigned_users: string;
-  stage_key: string;
-  stage_label: string;
-  status_tag: string;
-  last_contact_at: string | null;
-  days_since_last_contact: number;
-  is_ghosted: boolean;
-  pancake_url: string | null;
-}
-
-export interface ConversionFunnelLeadsResponse {
-  total: number;
-  page: number;
-  size: number;
-  total_pages: number;
-  ghost_days: number;
-  items: ConversionFunnelLeadItem[];
 }
 
 export const fetchConversionFunnelSummary = async (
@@ -3162,30 +3139,6 @@ export const fetchConversionFunnelSummary = async (
   const res = await apiClient.get<ConversionFunnelSummaryResponse>('/conversion-funnel/summary', {
     params,
     skipCache: Boolean(params.bypass_cache || opts?.skipCache),
-    signal: opts?.signal,
-  } as any);
-  return res.data;
-};
-
-export const fetchConversionFunnelLeads = async (
-  params: {
-    start_date: string;
-    end_date: string;
-    channel_scope?: string;
-    cohort_mode?: 'active' | 'created';
-    employee?: string;
-    ghost_days?: number;
-    stage_key?: string;
-    only_ghosted?: boolean;
-    search?: string;
-    page?: number;
-    size?: number;
-  },
-  opts?: RequestOptions
-): Promise<ConversionFunnelLeadsResponse> => {
-  const res = await apiClient.get<ConversionFunnelLeadsResponse>('/conversion-funnel/leads', {
-    params,
-    skipCache: Boolean(opts?.skipCache),
     signal: opts?.signal,
   } as any);
   return res.data;
