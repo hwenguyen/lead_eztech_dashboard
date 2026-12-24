@@ -5,7 +5,7 @@ import {
   RefreshCw, LayoutDashboard, Clock, Award, Bot, LogOut, KeyRound,
   Menu, X, Sparkles, Facebook, FileSpreadsheet, Receipt, ExternalLink,
   Wallet, Database, CheckCircle2, User, ChevronDown,
-  BarChart3, Briefcase, Cpu, GraduationCap, Newspaper, BookOpen, FileText
+  BarChart3, Briefcase, Cpu, GraduationCap, Newspaper, BookOpen, FileText, TrendingUp
 } from 'lucide-react';
 import { KpiCard } from './components/KpiCard';
 import { TrendChart } from './components/TrendChart';
@@ -34,6 +34,7 @@ import {
 
 // Code-splitting: tải lười các tab phụ, card AI & modal giúp giảm mạnh bundle JS khởi đầu
 const FacebookDashboard = lazy(() => import('./components/FacebookDashboard').then((m) => ({ default: m.FacebookDashboard })));
+const ConversionFunnelDashboard = lazy(() => import('./components/ConversionFunnelDashboard').then((m) => ({ default: m.ConversionFunnelDashboard })));
 const TikTokDashboard = lazy(() => import('./components/TikTokDashboard').then((m) => ({ default: m.TikTokDashboard })));
 const BulletinDashboard = lazy(() => import('./components/BulletinDashboard').then((m) => ({ default: m.BulletinDashboard })));
 const WorkReportDashboard = lazy(() => import('./components/WorkReportDashboard').then((m) => ({ default: m.WorkReportDashboard })));
@@ -101,13 +102,14 @@ function sanitizeTagBreakdown(
 type TabId = AppTabId | 'profile';
 
 const VALID_TABS = new Set<TabId>([
-  'overview', 'facebook', 'tiktok', 'bulletin', 'work_report', 'remind',
+  'overview', 'conversion_funnel', 'facebook', 'tiktok', 'bulletin', 'work_report', 'remind',
   'deals', 'bot', 'message_templates', 'data_export', 'add_friend', 'gas_tool', 'class_list',
   'invoice', 'ai_assistant', 'btvn_grader', 'profile',
 ]);
 
 const TAB_TITLES: Record<TabId, string> = {
   overview: 'Tổng quan & Chỉ số',
+  conversion_funnel: 'Tỷ Lệ Chuyển Đổi & Hành Trình CRM',
   facebook: 'Facebook Analytics',
   tiktok: 'TikTok Analytics',
   bulletin: 'Bảng Tin & Công Việc',
@@ -201,6 +203,7 @@ const NAV_GROUPS: NavGroupConfig[] = [
     icon: BarChart3,
     items: [
       { id: 'overview', label: 'Tổng quan & Chỉ số', icon: LayoutDashboard },
+      { id: 'conversion_funnel', label: 'Tỷ lệ chuyển đổi', icon: TrendingUp },
       { id: 'facebook', label: 'Facebook Analytics', icon: Facebook },
       { id: 'tiktok', label: 'TikTok Analytics', icon: SidebarTikTokIcon },
     ],
@@ -1167,6 +1170,8 @@ function App() {
                     onNavigateTab={(t) => setActiveTab(t)}
                     onLogout={handleLogout}
                   />
+                ) : effectiveTab === 'conversion_funnel' && canAccessTab(currentUser, 'conversion_funnel') ? (
+                  <ConversionFunnelDashboard pagesList={pagesList} zaloPages={zaloPages} />
                 ) : effectiveTab === 'facebook' && canAccessTab(currentUser, 'facebook') ? (
                   <FacebookDashboard />
                 ) : effectiveTab === 'tiktok' && canAccessTab(currentUser, 'tiktok') ? (
@@ -1268,6 +1273,9 @@ function App() {
                             className="w-full px-2.5 py-1.5 border border-slate-200/90 rounded-lg text-xs font-medium bg-white hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech transition-all text-navy cursor-pointer"
                           >
                             <option value="">Tất cả page nguồn lead (trừ Zalo)</option>
+                            {zaloPages.length > 0 && (
+                              <option value="__all_zalo__">Tất cả kênh Zalo (gộp chung)</option>
+                            )}
                             <optgroup label="Nguồn lead">
                               {pagesList.filter((pg) => !zaloPages.includes(pg)).map((pg) => (
                                 <option key={pg} value={pg}>{pg}</option>

@@ -6,6 +6,7 @@ export type DataScopeType = 'all' | 'personal';
 
 export type AppTabId =
   | 'overview'
+  | 'conversion_funnel'
   | 'facebook'
   | 'tiktok'
   | 'bulletin'
@@ -26,6 +27,7 @@ export const LAST_LOGIN_STORAGE_KEY = 'last_login_employee';
 
 export const ALL_APP_TABS: AppTabId[] = [
   'overview',
+  'conversion_funnel',
   'facebook',
   'tiktok',
   'bulletin',
@@ -69,6 +71,7 @@ export const CLASS_MANAGER_TABS: AppTabId[] = [
 
 export const TAB_LABELS: Record<AppTabId, string> = {
   overview: 'Tổng quan & Chỉ số',
+  conversion_funnel: 'Tỷ lệ chuyển đổi',
   facebook: 'Facebook Analytics',
   tiktok: 'TikTok Analytics',
   work_report: 'Báo cáo công việc',

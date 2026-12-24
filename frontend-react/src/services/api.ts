@@ -2943,5 +2943,131 @@ export const dispatchDueScheduledMessagesNow = async (): Promise<{
   return res.data;
 };
 
+// ───────────────────────── Conversion Funnel & Ghosting (Admin CRM) ─────────────────────────
+
+export interface ConversionFunnelStage {
+  key: string;
+  label: string;
+  reached_count: number;
+  pct_of_top: number;
+  step_conversion_pct: number;
+  drop_off_count: number;
+  drop_off_pct: number;
+  stuck_current_count: number;
+  ghosted_count: number;
+  avg_days_stuck: number;
+}
+
+export interface ConversionFunnelBreakdownRow {
+  name: string;
+  in_funnel: number;
+  stage_counts: Record<string, number>;
+  step_rates: Record<string, number | null>;
+  overall_cr_pct: number;
+  ghosted_count: number;
+  weakest_transition: { label: string; rate: number; drop_count: number } | null;
+}
+
+export interface ConversionFunnelSummaryResponse {
+  start_date: string;
+  end_date: string;
+  channel_scope: string;
+  cohort_mode: 'active' | 'created';
+  ghost_days: number;
+  employees: string[];
+  untagged_count: number;
+  kpis: {
+    total_in_funnel: number;
+    total_untagged: number;
+    won_count: number;
+    overall_conversion_pct: number;
+    total_ghosted: number;
+    ghost_days: number;
+    biggest_dropoff: {
+      from_key: string;
+      from_label: string;
+      to_key: string;
+      to_label: string;
+      drop_off_count: number;
+      drop_off_pct: number;
+      step_conversion_pct: number;
+    } | null;
+    top_ghost_stage: { key: string; label: string; ghosted_count: number } | null;
+  };
+  stages: ConversionFunnelStage[];
+  by_employee: ConversionFunnelBreakdownRow[];
+  by_channel: ConversionFunnelBreakdownRow[];
+}
+
+export interface ConversionFunnelLeadItem {
+  lead_id: number;
+  conversation_id: string;
+  name: string;
+  phone_number: string;
+  page_name: string;
+  merged_channels_count: number;
+  assigned_users: string;
+  stage_key: string;
+  stage_label: string;
+  status_tag: string;
+  last_contact_at: string | null;
+  days_since_last_contact: number;
+  is_ghosted: boolean;
+  pancake_url: string | null;
+}
+
+export interface ConversionFunnelLeadsResponse {
+  total: number;
+  page: number;
+  size: number;
+  total_pages: number;
+  ghost_days: number;
+  items: ConversionFunnelLeadItem[];
+}
+
+export const fetchConversionFunnelSummary = async (
+  params: {
+    start_date: string;
+    end_date: string;
+    channel_scope?: string;
+    cohort_mode?: 'active' | 'created';
+    employee?: string;
+    ghost_days?: number;
+    bypass_cache?: boolean;
+  },
+  opts?: RequestOptions
+): Promise<ConversionFunnelSummaryResponse> => {
+  const res = await apiClient.get<ConversionFunnelSummaryResponse>('/conversion-funnel/summary', {
+    params,
+    skipCache: Boolean(params.bypass_cache || opts?.skipCache),
+    signal: opts?.signal,
+  } as any);
+  return res.data;
+};
+
+export const fetchConversionFunnelLeads = async (
+  params: {
+    start_date: string;
+    end_date: string;
+    channel_scope?: string;
+    cohort_mode?: 'active' | 'created';
+    employee?: string;
+    ghost_days?: number;
+    stage_key?: string;
+    only_ghosted?: boolean;
+    search?: string;
+    page?: number;
+    size?: number;
+  },
+  opts?: RequestOptions
+): Promise<ConversionFunnelLeadsResponse> => {
+  const res = await apiClient.get<ConversionFunnelLeadsResponse>('/conversion-funnel/leads', {
+    params,
+    skipCache: Boolean(opts?.skipCache),
+    signal: opts?.signal,
+  } as any);
+  return res.data;
+};
+
 
 

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional, Dict, List, Set, Tuple, Any
 
-from sqlalchemy import select, or_, and_, case
+from sqlalchemy import select, or_, and_, case, true
 from sqlalchemy.orm import Session
 
 from database.models import DimLead, FactLeadActivity
@@ -111,10 +111,18 @@ def resolve_period(start_date: Optional[datetime], end_date: Optional[datetime])
 
 
 def _page_scope(page_id: Optional[str]):
-    """Điều kiện lọc theo page. Không chọn page → mọi page trừ Zalo."""
+    """Điều kiện lọc theo page.
+    - Không chọn page → mọi page trừ Zalo.
+    - '__all_zalo__' → gộp chung toàn bộ các page Zalo chăm sóc.
+    - '__all_with_zalo__' → toàn bộ page nguồn + Zalo (vẫn loại bỏ nhóm chat pzl_g_).
+    """
     if not page_id:
         return DimLead.page_id.notin_(sorted(zalo_page_keys()))
     clean_pid = page_id.strip()
+    if clean_pid == "__all_zalo__":
+        return DimLead.page_id.in_(sorted(zalo_page_keys()))
+    if clean_pid == "__all_with_zalo__":
+        return true()
     canonical_name = resolve_canonical_page_name(clean_pid, fallback=clean_pid)
     possible_pids = {clean_pid, canonical_name}
     for k, v in KNOWN_PAGE_NAMES.items():

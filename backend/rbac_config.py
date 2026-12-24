@@ -23,6 +23,7 @@ VALID_DEPARTMENTS: List[str] = [
 
 ALL_TABS: List[str] = [
     "overview",
+    "conversion_funnel",
     "facebook",
     "tiktok",
     "bulletin",
@@ -70,6 +71,7 @@ CLASS_MANAGER_TABS: List[str] = [
 
 TAB_DISPLAY_NAMES: Dict[str, str] = {
     "overview": "Tổng quan & Chỉ số",
+    "conversion_funnel": "Tỷ lệ chuyển đổi",
     "facebook": "Facebook Analytics",
     "tiktok": "TikTok Analytics",
     "work_report": "Báo cáo công việc",

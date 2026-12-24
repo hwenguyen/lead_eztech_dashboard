@@ -95,6 +95,7 @@ from backend.btvn_router import router as btvn_router
 from backend.bulletin import router as bulletin_router
 from backend.class_list import router as class_list_router
 from backend.scheduled_messages import router as scheduled_messages_router
+from backend.conversion_funnel import router as conversion_funnel_router, clear_conversion_funnel_cache
 
 app = FastAPI(title="Pancake Lead Reporting API")
 app.include_router(auth_router)
@@ -112,6 +113,7 @@ app.include_router(data_export_router, dependencies=[Depends(require_tab_access(
 app.include_router(btvn_router, dependencies=[Depends(require_tab_access("btvn_grader"))])
 app.include_router(bulletin_router)
 app.include_router(scheduled_messages_router)
+app.include_router(conversion_funnel_router, dependencies=[Depends(require_tab_access("conversion_funnel"))])
 
 # Cấu hình CORS: Bắt buộc dùng danh sách ALLOWED_ORIGINS cụ thể (không bao giờ mở wildcard '*')
 allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "").strip()
@@ -783,6 +785,7 @@ def clear_remind_cache() -> None:
 
 
 register_post_message_hook(clear_remind_cache)
+register_post_message_hook(clear_conversion_funnel_cache)
 
 def _fetch_tag_timelines(db: Session, conv_ids: List[str]) -> Dict[str, List[dict]]:
     """Chỉ tải cột JSON tag_timeline cho đúng 15-20 hội thoại hiển thị trên trang hiện tại (tiết kiệm 99.9% Egress)."""
@@ -828,6 +831,7 @@ def clear_cache():
     clear_work_report_cache()
     clear_add_friend_cache()
     clear_data_export_cache()
+    clear_conversion_funnel_cache()
     with _PAGES_LOCK:
         _PAGES_CACHE.clear()
     with _REMIND_LOCK:
