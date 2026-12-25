@@ -22,6 +22,7 @@ const NO_CACHE_SUBSTRINGS = [
   '/bulletin/cron/',
   '/bulletin/checklists/pending-rollover',
   '/scheduled-messages',
+  '/templates/roadmaps',
   '/auth/me',
   '/auth/login',
   '/auth/logout',
@@ -2052,6 +2053,104 @@ export const resetDefaultMessageTemplates = async (): Promise<{
   templates: MessageTemplateItem[];
 }> => {
   const res = await apiClient.post('/templates/reset-defaults');
+  return res.data;
+};
+
+export type RoadmapStepKind = 'text' | 'images' | 'pdf';
+
+export interface RoadmapStepItem {
+  id: string;
+  kind: RoadmapStepKind;
+  content: string;
+  files: TemplateImageMeta[];
+}
+
+export interface RoadmapPackItem {
+  id: string;
+  title: string;
+  description?: string;
+  steps: RoadmapStepItem[];
+  created_by?: string;
+  owner_username?: string;
+  updated_at?: string;
+  updated_by?: string;
+}
+
+export interface RoadmapRecipientOption {
+  conversation_id: string;
+  lead_id: number;
+  name: string;
+  phone_number: string;
+  page_id: string;
+  page_name: string;
+  is_zalo: boolean;
+  assigned_users: string;
+  status_tag: string;
+  has_token: boolean;
+  last_contact_at: string | null;
+}
+
+export interface RoadmapSendResultItem {
+  step_index: number;
+  kind: RoadmapStepKind;
+  label: string;
+  success: boolean;
+  error?: string;
+}
+
+export interface RoadmapSendResponse {
+  ok: boolean;
+  sent_count: number;
+  failed_count: number;
+  recipient_name: string;
+  page_name: string;
+  results: RoadmapSendResultItem[];
+}
+
+export const fetchRoadmapPacks = async (): Promise<{ roadmaps: RoadmapPackItem[] }> => {
+  const res = await apiClient.get<{ roadmaps: RoadmapPackItem[] }>('/templates/roadmaps');
+  return res.data;
+};
+
+export const saveRoadmapPack = async (payload: {
+  id?: string;
+  title: string;
+  description?: string;
+  steps: Array<{ id?: string; kind: RoadmapStepKind; content: string; files: TemplateImageMeta[] }>;
+}): Promise<{ ok: boolean; roadmap: RoadmapPackItem; roadmaps: RoadmapPackItem[] }> => {
+  const res = await apiClient.post('/templates/roadmaps', payload);
+  return res.data;
+};
+
+export const deleteRoadmapPack = async (
+  id: string
+): Promise<{ ok: boolean; roadmaps: RoadmapPackItem[] }> => {
+  const res = await apiClient.delete(`/templates/roadmaps/${encodeURIComponent(id)}`);
+  return res.data;
+};
+
+export const lookupRoadmapRecipients = async (
+  q: string,
+  signal?: AbortSignal
+): Promise<{ items: RoadmapRecipientOption[] }> => {
+  const res = await apiClient.get<{ items: RoadmapRecipientOption[] }>('/templates/roadmaps/lookup', {
+    params: { q },
+    signal,
+    skipCache: true,
+  } as any);
+  return res.data;
+};
+
+export const sendRoadmapPack = async (payload: {
+  conversation_id: string;
+  page_id?: string;
+  roadmap_id?: string;
+  steps: Array<{ kind: RoadmapStepKind; content: string; file_ids: string[] }>;
+}): Promise<RoadmapSendResponse> => {
+  const res = await apiClient.post<RoadmapSendResponse>('/templates/roadmaps/send', payload, {
+    timeout: 120000,
+    skipCache: true,
+  } as any);
   return res.data;
 };
 

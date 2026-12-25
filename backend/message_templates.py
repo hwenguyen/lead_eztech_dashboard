@@ -6,23 +6,34 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
 from backend.auth import get_current_user, require_admin, require_tab_access
-from backend.rbac_config import get_user_permissions, has_tab_access
+from backend.rbac_config import employee_matches_field, get_module_scope, get_user_permissions, has_tab_access
 from database.db import get_db
-from database.models import AppConfig, AppUser, get_vn_now
+from database.models import AppConfig, AppUser, DimLead, FactLeadActivity, get_vn_now
+from etl.utils import (
+    is_zalo_channel,
+    normalize_phone,
+    resolve_api_page_id,
+    resolve_canonical_page_name,
+)
 
 router = APIRouter(prefix="/api/templates", tags=["Message Templates"])
 
 MESSAGE_TEMPLATES_CONFIG_KEY = "MESSAGE_TEMPLATES_JSON"
+MESSAGE_ROADMAPS_CONFIG_KEY = "MESSAGE_ROADMAPS_JSON"
 TEMPLATE_IMAGE_KEY_PREFIX = "TPL_IMG:"
 MAX_TEMPLATE_IMAGES = 5
 MAX_TEMPLATE_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_TEMPLATE_PDF_BYTES = 10 * 1024 * 1024
+MAX_ROADMAP_STEPS = 10
 ALLOWED_TEMPLATE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+ALLOWED_TEMPLATE_FILE_MIMES = ALLOWED_TEMPLATE_IMAGE_MIMES | {"application/pdf"}
 
 # In-Memory Cache cho ảnh TPL_IMG (nặng 200-400KB/ảnh, bất biến theo UUID; tách theo bind_id để an toàn cả đa-DB / unit test)
 _TPL_LOCK = threading.Lock()
@@ -267,6 +278,137 @@ class MessageTemplateUpsertPayload(BaseModel):
     images: List[TemplateImageMetaPayload] = Field(default_factory=list)
 
 
+class RoadmapStepPayload(BaseModel):
+    id: Optional[str] = None
+    kind: str = Field(..., pattern="^(text|images|pdf)$")
+    content: str = Field(default="", max_length=4000)
+    files: List[TemplateImageMetaPayload] = Field(default_factory=list)
+
+
+class RoadmapUpsertPayload(BaseModel):
+    id: Optional[str] = None
+    title: str = Field(..., min_length=1, max_length=160)
+    description: str = Field(default="", max_length=400)
+    steps: List[RoadmapStepPayload] = Field(default_factory=list)
+
+
+class RoadmapSendStepPayload(BaseModel):
+    kind: str = Field(..., pattern="^(text|images|pdf)$")
+    content: str = Field(default="", max_length=4000)
+    file_ids: List[str] = Field(default_factory=list)
+
+
+class RoadmapSendPayload(BaseModel):
+    conversation_id: str = Field(..., min_length=1, max_length=160)
+    page_id: Optional[str] = None
+    roadmap_id: Optional[str] = None
+    steps: List[RoadmapSendStepPayload] = Field(..., min_length=1, max_length=MAX_ROADMAP_STEPS)
+
+
+DEFAULT_ROADMAP_PACKS: List[Dict[str, Any]] = [
+    {
+        "id": "rm_default_data_finance",
+        "title": "Lộ trình Data Finance (K1-K2-K3)",
+        "description": "Gửi tổng quan 3 khóa học, link Demo, sau đó đính kèm thêm ảnh/PDF giáo trình.",
+        "steps": [
+            {
+                "id": "rms_df_1",
+                "kind": "text",
+                "content": (
+                    "Em gửi {gender_title_lower} chương trình Data Finance dành riêng cho các anh chị làm trong lĩnh vực tài chính, kế toán ạ, mình sẽ có 3 khoá học với 3 module:\n"
+                    "K1. Ứng dụng Power BI xây dựng báo cáo quản trị tài chính & kinh doanh - 10 buổi - 4.5 triệu\n"
+                    "K2. Ứng dụng Power Query, Excel và AI cho tài chính kế toán - 14 buổi - 5 triệu\n"
+                    "K3. Ứng dụng Power BI xây dựng báo cáo tài chính & phân tích (khóa Elearning) - 9 buổi\n\n"
+                    "Hiện tại bên em đang có chương trình khi mình đăng ký 2 khoá đầu sẽ được tặng khoá 3 thì học phí giảm còn 7.5tr nhé ạ."
+                ),
+                "files": [],
+            },
+            {
+                "id": "rms_df_2",
+                "kind": "text",
+                "content": (
+                    "Đây là link Demo học viên trả bài sau khoá học, cũng là report mình sẽ xây dựng trong khoá học {gender_title_lower} tham khảo ạ:\n"
+                    "K1.1: https://app.powerbi.com/view?r=eyJrIjoiOWZhY2Q1ZmYtYTNhNy00Yzg4LWI1YjQtZmRhYTUyOWY5MWI2IiwidCI6IjkzOGJhZDgxLWU1NWItNGQ2MS04MDliLWIwZGRmMWU1NmM1ZCIsImMiOjEwfQ%3D%3D\n"
+                    "K1.2: Báo cáo Lãi Lỗ: https://app.powerbi.com/view?r=eyJrIjoiOGVkY2FjMDMtNzRkMy00NWEzLTg5MWUtOTM5YjgxZGQyYjUyIiwidCI6IjkzOGJhZDgxLWU1NWItNGQ2MS04MDliLWIwZGRmMWU1NmM1ZCIsImMiOjEwfQ%3D%3D\n"
+                    "K3: https://app.powerbi.com/view?r=eyJrIjoiMTQxNTkzNDYtYzlhNS00ZTg3LTlkMDMtYzVjN2Y1MWFkNjY3IiwidCI6IjkzOGJhZDgxLWU1NWItNGQ2MS04MDliLWIwZGRmMWU1NmM1ZCIsImMiOjEwfQ%3D%3D"
+                ),
+                "files": [],
+            },
+        ],
+        "created_by": "Hệ thống EzTech",
+    }
+]
+
+
+def _normalize_roadmap_steps(raw_steps: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw_steps, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for st in raw_steps[:MAX_ROADMAP_STEPS]:
+        if isinstance(st, RoadmapStepPayload):
+            sid = (st.id or "").strip() or f"rms_{uuid.uuid4().hex[:8]}"
+            kind = st.kind
+            content = st.content.strip()
+            files = _normalize_image_meta_list(st.files)
+        elif isinstance(st, dict):
+            sid = str(st.get("id") or "").strip() or f"rms_{uuid.uuid4().hex[:8]}"
+            kind = str(st.get("kind") or "text").strip().lower()
+            content = str(st.get("content") or "").strip()
+            files = _normalize_image_meta_list(st.get("files"))
+        else:
+            continue
+        if kind not in ("text", "images", "pdf"):
+            continue
+        if kind == "text":
+            if not content:
+                continue
+            out.append({"id": sid, "kind": "text", "content": content, "files": []})
+        elif kind == "images":
+            img_files = [f for f in files if f["content_type"] != "application/pdf"]
+            if not img_files:
+                continue
+            out.append({"id": sid, "kind": "images", "content": "", "files": img_files})
+        elif kind == "pdf":
+            pdf_files = [f for f in files if f["content_type"] == "application/pdf"]
+            if not pdf_files:
+                continue
+            out.append({"id": sid, "kind": "pdf", "content": "", "files": pdf_files})
+    return out
+
+
+def _read_roadmaps_raw(db: Session) -> List[Dict[str, Any]]:
+    cfg = db.query(AppConfig).filter(AppConfig.config_key == MESSAGE_ROADMAPS_CONFIG_KEY).first()
+    if cfg and cfg.config_value:
+        try:
+            parsed = json.loads(cfg.config_value)
+            if isinstance(parsed, list):
+                return [item for item in parsed if isinstance(item, dict) and item.get("id")]
+        except Exception:
+            pass
+    now_str = get_vn_now().strftime("%Y-%m-%d %H:%M")
+    seeded = [dict(r, updated_at=now_str) for r in DEFAULT_ROADMAP_PACKS]
+    _write_roadmaps_raw(db, seeded)
+    return seeded
+
+
+def _write_roadmaps_raw(db: Session, items: List[Dict[str, Any]]) -> None:
+    payload_str = json.dumps(items, ensure_ascii=False)
+    cfg = db.query(AppConfig).filter(AppConfig.config_key == MESSAGE_ROADMAPS_CONFIG_KEY).first()
+    now_vn = get_vn_now()
+    if cfg:
+        cfg.config_value = payload_str
+        cfg.updated_at = now_vn
+    else:
+        db.add(
+            AppConfig(
+                config_key=MESSAGE_ROADMAPS_CONFIG_KEY,
+                config_value=payload_str,
+                updated_at=now_vn,
+            )
+        )
+    db.commit()
+
+
 def _normalize_image_meta_list(raw_images: Any) -> List[Dict[str, Any]]:
     if not isinstance(raw_images, list):
         return []
@@ -296,6 +438,7 @@ def _cleanup_removed_template_images(
     db: Session,
     candidate_ids: List[str],
     remaining_templates: List[Dict[str, Any]],
+    remaining_roadmaps: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     if not candidate_ids:
         return
@@ -305,6 +448,13 @@ def _cleanup_removed_template_images(
         for img in (t.get("images") or [])
         if isinstance(img, dict)
     }
+    roadmaps_to_check = remaining_roadmaps if remaining_roadmaps is not None else _read_roadmaps_raw(db)
+    for rm in roadmaps_to_check:
+        for st in (rm.get("steps") or []):
+            if isinstance(st, dict):
+                for f in (st.get("files") or []):
+                    if isinstance(f, dict) and f.get("id"):
+                        still_used.add(str(f["id"]).strip())
     orphan_keys = [f"{TEMPLATE_IMAGE_KEY_PREFIX}{iid}" for iid in candidate_ids if iid and iid not in still_used]
     if orphan_keys:
         db.query(AppConfig).filter(AppConfig.config_key.in_(orphan_keys)).delete(synchronize_session=False)
@@ -487,14 +637,16 @@ def upload_template_image(
     current_user: AppUser = Depends(require_tab_access("message_templates")),
     db: Session = Depends(get_db),
 ):
-    """Lưu 1 ảnh đính kèm cho mẫu tin nhắn (lưu tách khỏi JSON danh sách mẫu để tránh tốn Neon Egress)."""
+    """Lưu 1 ảnh hoặc file PDF đính kèm cho mẫu tin nhắn / lộ trình (lưu tách khỏi JSON danh sách để tránh tốn Neon Egress)."""
     ctype = payload.content_type.split(";")[0].strip().lower()
     if ctype == "image/jpg":
         ctype = "image/jpeg"
-    if ctype not in ALLOWED_TEMPLATE_IMAGE_MIMES:
+    if not ctype and payload.filename.lower().endswith(".pdf"):
+        ctype = "application/pdf"
+    if ctype not in ALLOWED_TEMPLATE_FILE_MIMES:
         raise HTTPException(
             status_code=400,
-            detail=f"Định dạng ảnh '{payload.content_type}' không hỗ trợ (chỉ nhận JPG/PNG/GIF/WEBP).",
+            detail=f"Định dạng '{payload.content_type}' không hỗ trợ (chỉ nhận JPG/PNG/GIF/WEBP hoặc PDF).",
         )
 
     b64_str = payload.data_base64.strip()
@@ -503,15 +655,19 @@ def upload_template_image(
     try:
         raw_bytes = base64.b64decode(b64_str, validate=True)
     except Exception:
-        raise HTTPException(status_code=400, detail="Dữ liệu ảnh base64 không hợp lệ.")
+        raise HTTPException(status_code=400, detail="Dữ liệu file base64 không hợp lệ.")
 
     if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Ảnh rỗng (0 bytes).")
-    if len(raw_bytes) > MAX_TEMPLATE_IMAGE_BYTES:
-        raise HTTPException(status_code=400, detail="Mỗi ảnh chỉ được tối đa 5MB.")
+        raise HTTPException(status_code=400, detail="File rỗng (0 bytes).")
+    is_pdf = ctype == "application/pdf"
+    max_bytes = MAX_TEMPLATE_PDF_BYTES if is_pdf else MAX_TEMPLATE_IMAGE_BYTES
+    if len(raw_bytes) > max_bytes:
+        limit_mb = max_bytes // (1024 * 1024)
+        raise HTTPException(status_code=400, detail=f"Dung lượng file vượt quá giới hạn {limit_mb}MB.")
 
     img_id = f"tplimg_{uuid.uuid4().hex[:16]}"
-    clean_fname = (payload.filename or f"{img_id}.jpg").strip()[:180]
+    default_ext = ".pdf" if is_pdf else ".jpg"
+    clean_fname = (payload.filename or f"{img_id}{default_ext}").strip()[:180]
     actor = (current_user.full_name or current_user.username).strip()
     record_val = json.dumps(
         {
@@ -547,29 +703,402 @@ def get_template_image(
     img_id: str,
     db: Session = Depends(get_db),
 ):
-    """Phục vụ ảnh mẫu đã lưu (kèm RAM cache + Cache-Control immutable để tiết kiệm tối đa Neon Egress)."""
+    """Phục vụ ảnh / PDF mẫu đã lưu (kèm RAM cache + Cache-Control immutable để tiết kiệm tối đa Neon Egress)."""
     clean_id = img_id.strip()
     if not re.match(r"^tplimg_[a-f0-9]{8,32}$", clean_id):
-        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh.")
+        raise HTTPException(status_code=404, detail="Không tìm thấy tệp đính kèm.")
 
     rec = _get_cached_template_image_map(db, [clean_id]).get(clean_id)
     if not rec:
-        raise HTTPException(status_code=404, detail="Ảnh không tồn tại hoặc đã bị xóa.")
+        raise HTTPException(status_code=404, detail="Tệp không tồn tại hoặc đã bị xóa.")
 
     try:
         raw_bytes = base64.b64decode(rec["data_base64"], validate=False)
         ctype = rec["content_type"]
     except Exception:
-        raise HTTPException(status_code=500, detail="Không thể đọc dữ liệu ảnh.")
+        raise HTTPException(status_code=500, detail="Không thể đọc dữ liệu tệp.")
+
+    headers = {
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if ctype == "application/pdf":
+        safe_name = re.sub(r'[^a-zA-Z0-9._\- ]', '_', str(rec.get("filename") or f"{clean_id}.pdf"))
+        headers["Content-Disposition"] = f'inline; filename="{safe_name}"'
 
     return Response(
         content=raw_bytes,
         media_type=ctype,
-        headers={
-            "Cache-Control": "public, max-age=31536000, immutable",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=headers,
     )
+
+
+@router.get("/roadmaps")
+def list_roadmap_packs(
+    current_user: AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not (has_tab_access(current_user, "message_templates") or has_tab_access(current_user, "remind")):
+        raise HTTPException(status_code=403, detail="Bạn không có quyền xem Bộ lộ trình.")
+    return {"roadmaps": _read_roadmaps_raw(db)}
+
+
+@router.post("/roadmaps")
+def upsert_roadmap_pack(
+    payload: RoadmapUpsertPayload,
+    current_user: AppUser = Depends(require_tab_access("message_templates")),
+    db: Session = Depends(get_db),
+):
+    clean_steps = _normalize_roadmap_steps(payload.steps)
+    if not clean_steps:
+        raise HTTPException(status_code=400, detail="Bộ lộ trình cần ít nhất 1 bước (tin nhắn, ảnh hoặc PDF).")
+
+    roadmaps = _read_roadmaps_raw(db)
+    actor = (current_user.full_name or current_user.username).strip()
+    is_admin = get_user_permissions(current_user)["is_admin"]
+    now_str = get_vn_now().strftime("%Y-%m-%d %H:%M")
+
+    clean_title = payload.title.strip()
+    clean_desc = payload.description.strip()
+    target_id = (payload.id or "").strip()
+
+    if target_id:
+        for item in roadmaps:
+            if item.get("id") == target_id:
+                owner_username = (item.get("owner_username") or "").strip()
+                if not is_admin and owner_username and owner_username != current_user.username:
+                    raise HTTPException(status_code=403, detail="Bạn chỉ được sửa bộ lộ trình do mình tạo.")
+                old_file_ids = [
+                    str(f.get("id") or "").strip()
+                    for st in (item.get("steps") or [])
+                    if isinstance(st, dict)
+                    for f in (st.get("files") or [])
+                    if isinstance(f, dict)
+                ]
+                item["title"] = clean_title
+                item["description"] = clean_desc
+                item["steps"] = clean_steps
+                item["updated_at"] = now_str
+                item["updated_by"] = actor
+                _write_roadmaps_raw(db, roadmaps)
+                _cleanup_removed_template_images(db, old_file_ids, _read_templates_raw(db), roadmaps)
+                return {"ok": True, "roadmap": item, "roadmaps": roadmaps}
+        raise HTTPException(status_code=404, detail="Không tìm thấy bộ lộ trình cần sửa.")
+
+    new_item = {
+        "id": f"rm_{uuid.uuid4().hex[:10]}",
+        "title": clean_title,
+        "description": clean_desc,
+        "steps": clean_steps,
+        "created_by": actor,
+        "owner_username": current_user.username,
+        "updated_at": now_str,
+    }
+    roadmaps.insert(0, new_item)
+    _write_roadmaps_raw(db, roadmaps)
+    return {"ok": True, "roadmap": new_item, "roadmaps": roadmaps}
+
+
+@router.delete("/roadmaps/{rm_id}")
+def delete_roadmap_pack(
+    rm_id: str,
+    current_user: AppUser = Depends(require_tab_access("message_templates")),
+    db: Session = Depends(get_db),
+):
+    roadmaps = _read_roadmaps_raw(db)
+    is_admin = get_user_permissions(current_user)["is_admin"]
+    found = next((r for r in roadmaps if r.get("id") == rm_id), None)
+    if not found:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bộ lộ trình.")
+    owner_username = (found.get("owner_username") or "").strip()
+    if not is_admin and owner_username != current_user.username:
+        raise HTTPException(status_code=403, detail="Chỉ Admin hoặc người tạo mới được xóa bộ lộ trình này.")
+
+    old_file_ids = [
+        str(f.get("id") or "").strip()
+        for st in (found.get("steps") or [])
+        if isinstance(st, dict)
+        for f in (st.get("files") or [])
+        if isinstance(f, dict)
+    ]
+    remaining = [r for r in roadmaps if r.get("id") != rm_id]
+    _write_roadmaps_raw(db, remaining)
+    _cleanup_removed_template_images(db, old_file_ids, _read_templates_raw(db), remaining)
+    return {"ok": True, "roadmaps": remaining}
+
+
+@router.get("/roadmaps/lookup")
+def lookup_roadmap_recipients(
+    q: str = Query(..., min_length=2, max_length=120),
+    current_user: AppUser = Depends(require_tab_access("message_templates")),
+    db: Session = Depends(get_db),
+):
+    """Tìm nhanh hội thoại Pancake của khách theo SĐT hoặc tên để gửi lộ trình (ưu tiên Zalo có token)."""
+    from etl.pipeline import get_token_for_page
+
+    clean_q = q.strip()
+    digits = re.sub(r"\D", "", clean_q)
+    norm_p = normalize_phone(clean_q) if len(digits) >= 8 else None
+
+    query = (
+        db.query(
+            FactLeadActivity.conversation_id,
+            FactLeadActivity.status_tag,
+            FactLeadActivity.assigned_users,
+            FactLeadActivity.contacted_at,
+            DimLead.id.label("lead_id"),
+            DimLead.name,
+            DimLead.phone_number,
+            DimLead.page_id,
+            DimLead.first_created_at,
+        )
+        .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+        .filter(~FactLeadActivity.conversation_id.like("pzl_g_%"))
+    )
+
+    if norm_p:
+        like_pat = f"%{norm_p[-9:]}%"
+        query = query.filter(
+            or_(
+                DimLead.phone_number == norm_p,
+                DimLead.phone_number.ilike(like_pat),
+            )
+        )
+    elif len(digits) >= 4:
+        query = query.filter(
+            or_(
+                DimLead.phone_number.ilike(f"%{digits}%"),
+                DimLead.name.ilike(f"%{clean_q}%"),
+            )
+        )
+    else:
+        query = query.filter(DimLead.name.ilike(f"%{clean_q}%"))
+
+    rows = query.order_by(desc(FactLeadActivity.contacted_at), desc(FactLeadActivity.id)).limit(40).all()
+
+    is_personal = get_module_scope(current_user, "remind") == "personal" and not get_user_permissions(current_user)["is_admin"]
+    emp_name = (current_user.employee_name or current_user.full_name or "").strip()
+
+    items: List[Dict[str, Any]] = []
+    seen_cids: set[str] = set()
+    for r in rows:
+        if r.conversation_id in seen_cids:
+            continue
+        # Nếu nhân viên scope cá nhân tìm theo tên chung (không gõ đúng SĐT 9-10 số) thì lọc theo nhân viên phụ trách
+        if is_personal and not norm_p and emp_name:
+            if not employee_matches_field(r.assigned_users or "", emp_name):
+                continue
+        seen_cids.add(r.conversation_id)
+        page_name = resolve_canonical_page_name(r.page_id, fallback=r.page_id)
+        api_pid = resolve_api_page_id(r.page_id, r.conversation_id)
+        is_zl = is_zalo_channel(page_name, r.conversation_id)
+        has_tok = bool(get_token_for_page(api_pid, r.conversation_id))
+        items.append(
+            {
+                "conversation_id": r.conversation_id,
+                "lead_id": r.lead_id,
+                "name": r.name or "Khách hàng",
+                "phone_number": r.phone_number or "",
+                "page_id": r.page_id,
+                "page_name": page_name,
+                "is_zalo": is_zl,
+                "assigned_users": r.assigned_users or "Chưa phân công",
+                "status_tag": r.status_tag or "",
+                "has_token": has_tok,
+                "last_contact_at": (r.contacted_at or r.first_created_at).strftime("%Y-%m-%d %H:%M")
+                if (r.contacted_at or r.first_created_at)
+                else None,
+            }
+        )
+
+    items.sort(key=lambda x: (1 if x["has_token"] else 0, 1 if x["is_zalo"] else 0, x["last_contact_at"] or ""), reverse=True)
+    return {"items": items[:15]}
+
+
+@router.post("/roadmaps/send")
+def send_roadmap_pack(
+    payload: RoadmapSendPayload,
+    current_user: AppUser = Depends(require_tab_access("message_templates")),
+    db: Session = Depends(get_db),
+):
+    """Gửi tuần tự nhiều tin nhắn, ảnh và file PDF trong 1 lượt tới 1 hội thoại Pancake."""
+    try:
+        from backend.ai_copilot import _POST_SEND_HOOKS
+        from backend.broadcast import _send_images_with_auto_reupload, decode_broadcast_images
+        from etl.pancake_client import PancakeClient
+        from etl.pipeline import get_token_for_page
+
+        pair = (
+            db.query(FactLeadActivity, DimLead)
+            .join(DimLead, FactLeadActivity.lead_id == DimLead.id)
+            .filter(FactLeadActivity.conversation_id == payload.conversation_id.strip())
+            .first()
+        )
+        if not pair:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hội thoại đích trong hệ thống.")
+
+        act_row, lead_row = pair
+        target_page_raw = (payload.page_id or lead_row.page_id or "").strip()
+        api_page_id = resolve_api_page_id(target_page_raw, act_row.conversation_id)
+        page_tok = get_token_for_page(api_page_id, act_row.conversation_id)
+        page_name = resolve_canonical_page_name(target_page_raw, fallback=target_page_raw)
+        if not page_tok:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Chưa cấu hình Pancake Token cho kênh '{page_name}'. Vui lòng vào Bot Gửi Tin → Cấu hình Token Pancake.",
+            )
+
+        # Nạp trước toàn bộ tệp (ảnh + PDF) từ RAM cache / AppConfig trong 1 lượt
+        all_file_ids: List[str] = []
+        for st in payload.steps:
+            for fid in (st.file_ids or [])[:MAX_TEMPLATE_IMAGES]:
+                clean_fid = str(fid or "").strip()
+                if clean_fid and re.match(r"^tplimg_[a-f0-9]{8,32}$", clean_fid) and clean_fid not in all_file_ids:
+                    all_file_ids.append(clean_fid)
+        file_map = _get_cached_template_image_map(db, all_file_ids) if all_file_ids else {}
+
+        client = PancakeClient(api_token=page_tok)
+        is_zl = is_zalo_channel(page_name, act_row.conversation_id)
+        results: List[Dict[str, Any]] = []
+        sent_count = 0
+        failed_count = 0
+
+        for idx, st in enumerate(payload.steps):
+            if idx > 0:
+                time.sleep(0.8)
+
+            if st.kind == "text":
+                txt = st.content.strip()
+                if not txt:
+                    results.append({"step_index": idx, "kind": "text", "label": f"Tin nhắn #{idx + 1}", "success": False, "error": "Nội dung rỗng."})
+                    failed_count += 1
+                    continue
+                res = client.send_message(api_page_id, act_row.conversation_id, message=txt)
+                if res.get("success"):
+                    sent_count += 1
+                    results.append({"step_index": idx, "kind": "text", "label": f"Tin nhắn #{idx + 1}", "success": True})
+                else:
+                    failed_count += 1
+                    results.append({
+                        "step_index": idx,
+                        "kind": "text",
+                        "label": f"Tin nhắn #{idx + 1}",
+                        "success": False,
+                        "error": str(res.get("message") or "Gửi tin nhắn thất bại."),
+                    })
+            elif st.kind == "images":
+                raw_imgs = [file_map[fid] for fid in (st.file_ids or [])[:MAX_TEMPLATE_IMAGES] if fid in file_map]
+                if not raw_imgs:
+                    failed_count += 1
+                    results.append({"step_index": idx, "kind": "images", "label": f"Ảnh #{idx + 1}", "success": False, "error": "Không tìm thấy dữ liệu ảnh."})
+                    continue
+                try:
+                    decoded = decode_broadcast_images(raw_imgs)
+                except ValueError as exc:
+                    failed_count += 1
+                    results.append({"step_index": idx, "kind": "images", "label": f"Ảnh #{idx + 1}", "success": False, "error": str(exc)})
+                    continue
+                img_res = _send_images_with_auto_reupload(
+                    client=client,
+                    api_page_id=api_page_id,
+                    conversation_id=act_row.conversation_id,
+                    decoded_images=decoded,
+                    uploaded_cache={},
+                    is_zalo=is_zl,
+                )
+                if img_res.get("success"):
+                    sent_count += 1
+                    results.append({"step_index": idx, "kind": "images", "label": f"{len(decoded)} ảnh", "success": True})
+                else:
+                    failed_count += 1
+                    results.append({
+                        "step_index": idx,
+                        "kind": "images",
+                        "label": f"{len(decoded)} ảnh",
+                        "success": False,
+                        "error": str(img_res.get("message") or "Gửi ảnh thất bại."),
+                    })
+            elif st.kind == "pdf":
+                pdf_recs = [file_map[fid] for fid in (st.file_ids or [])[:MAX_TEMPLATE_IMAGES] if fid in file_map]
+                if not pdf_recs:
+                    failed_count += 1
+                    results.append({"step_index": idx, "kind": "pdf", "label": f"PDF #{idx + 1}", "success": False, "error": "Không tìm thấy file PDF."})
+                    continue
+                step_ok = True
+                step_err = ""
+                sent_names: List[str] = []
+                for p_i, rec in enumerate(pdf_recs):
+                    if p_i > 0:
+                        time.sleep(0.6)
+                    try:
+                        pdf_bytes = base64.b64decode(rec["data_base64"], validate=False)
+                    except Exception:
+                        step_ok = False
+                        step_err = f"Lỗi giải mã PDF '{rec['filename']}'."
+                        break
+                    up_res = client.upload_content(
+                        page_id=api_page_id,
+                        file_bytes=pdf_bytes,
+                        filename=rec["filename"],
+                        content_type="application/pdf",
+                        conversation_id=act_row.conversation_id,
+                    )
+                    if not up_res.get("success") or not up_res.get("id"):
+                        step_ok = False
+                        step_err = str(up_res.get("message") or f"Upload PDF '{rec['filename']}' thất bại.")
+                        break
+                    send_res = client.send_message(
+                        page_id=api_page_id,
+                        conversation_id=act_row.conversation_id,
+                        message="",
+                        action="reply_inbox",
+                        content_ids=[str(up_res["id"])],
+                    )
+                    if not send_res.get("success"):
+                        step_ok = False
+                        step_err = str(send_res.get("message") or f"Gửi PDF '{rec['filename']}' thất bại.")
+                        break
+                    sent_names.append(rec["filename"])
+                if step_ok:
+                    sent_count += 1
+                    results.append({
+                        "step_index": idx,
+                        "kind": "pdf",
+                        "label": ", ".join(sent_names) or "File PDF",
+                        "success": True,
+                    })
+                else:
+                    failed_count += 1
+                    results.append({
+                        "step_index": idx,
+                        "kind": "pdf",
+                        "label": pdf_recs[0]["filename"],
+                        "success": False,
+                        "error": step_err,
+                    })
+
+        if sent_count > 0:
+            act_row.is_contacted = True
+            act_row.contacted_at = get_vn_now()
+            db.commit()
+            for hook in _POST_SEND_HOOKS:
+                try:
+                    hook()
+                except Exception:
+                    pass
+
+        return {
+            "ok": failed_count == 0,
+            "sent_count": sent_count,
+            "failed_count": failed_count,
+            "recipient_name": lead_row.name or lead_row.phone_number or act_row.conversation_id,
+            "page_name": page_name,
+            "results": results,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi gửi lộ trình: {str(exc)[:180]}")
 
 
 @router.post("")

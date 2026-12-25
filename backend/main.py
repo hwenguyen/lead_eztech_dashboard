@@ -162,13 +162,14 @@ async def add_cache_headers(request: Request, call_next):
                 "/ai/",
                 "/bulletin/",
                 "/scheduled-messages",
+                "/templates/roadmaps",
                 "/health",
             )
         ):
             if response.status_code == 200:
                 response.headers["Cache-Control"] = "private, max-age=180, stale-while-revalidate=300"
                 response.headers["Vary"] = "Authorization"
-        elif "/scheduled-messages" in path:
+        elif "/scheduled-messages" in path or "/templates/roadmaps" in path:
             response.headers["Cache-Control"] = "no-store"
     return response
 

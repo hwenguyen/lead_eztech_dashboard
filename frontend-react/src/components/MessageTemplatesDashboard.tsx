@@ -14,6 +14,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Award,
+  Layers,
 } from 'lucide-react';
 import {
   fetchMessageTemplates,
@@ -28,6 +29,7 @@ import {
 } from '../services/api';
 import { AccessibleModal } from './AccessibleModal';
 import { AiInsightsPanels } from './AiInsightsPanels';
+import { RoadmapPanel } from './RoadmapPanel';
 import { showAppToast } from '../utils/toast';
 
 export const DRAFT_BROADCAST_TEMPLATE_KEY = 'eztech_draft_broadcast_template';
@@ -101,6 +103,7 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [previewSample, setPreviewSample] = useState<boolean>(false);
   const [showWinningAi, setShowWinningAi] = useState<boolean>(false);
+  const [activeSection, setActiveSection] = useState<'templates' | 'roadmaps'>('templates');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Modal thêm/sửa mẫu
@@ -355,6 +358,38 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
 
   return (
     <div className="space-y-4">
+      {/* 2-tab switcher: Tin nhắn mẫu | Gửi lộ trình */}
+      <div className="inline-flex p-1 rounded-xl bg-white border border-slate-200/80 shadow-card gap-1">
+        <button
+          type="button"
+          onClick={() => setActiveSection('templates')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeSection === 'templates'
+              ? 'bg-navy text-white shadow-xs'
+              : 'text-slate-600 hover:text-navy hover:bg-slate-50'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>Tin nhắn mẫu</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('roadmaps')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeSection === 'roadmaps'
+              ? 'bg-navy text-white shadow-xs'
+              : 'text-slate-600 hover:text-navy hover:bg-slate-50'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>Gửi lộ trình</span>
+        </button>
+      </div>
+
+      {activeSection === 'roadmaps' ? (
+        <RoadmapPanel currentUser={currentUser} isAdmin={isAdmin} />
+      ) : (
+        <>
       {/* Thanh công cụ & tìm kiếm */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -907,6 +942,8 @@ export const MessageTemplatesDashboard: React.FC<MessageTemplatesDashboardProps>
           </div>
         </div>
       </AccessibleModal>
+        </>
+      )}
     </div>
   );
 };

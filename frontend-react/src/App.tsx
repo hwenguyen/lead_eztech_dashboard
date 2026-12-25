@@ -5,7 +5,7 @@ import {
   RefreshCw, LayoutDashboard, Clock, Award, Bot, LogOut, KeyRound,
   Menu, X, Sparkles, Facebook, FileSpreadsheet, Receipt, ExternalLink,
   Wallet, Database, CheckCircle2, User, ChevronDown,
-  BarChart3, Briefcase, Cpu, GraduationCap, Newspaper, BookOpen, FileText, TrendingUp
+  BarChart3, Briefcase, Cpu, GraduationCap, Newspaper, BookOpen, FileText, TrendingUp, ClipboardCheck
 } from 'lucide-react';
 import { KpiCard } from './components/KpiCard';
 import { MultiPageSelect } from './components/MultiPageSelect';
@@ -30,6 +30,7 @@ import {
   canAccessTab,
   getEffectivePermissions,
   INVOICE_SCRIPT_URL,
+  REVIEW_SUPPORT_SCRIPT_URL,
   type AppTabId,
 } from './config/permissions';
 
@@ -105,7 +106,7 @@ type TabId = AppTabId | 'profile';
 const VALID_TABS = new Set<TabId>([
   'overview', 'conversion_funnel', 'facebook', 'tiktok', 'bulletin', 'work_report', 'remind',
   'deals', 'bot', 'message_templates', 'data_export', 'add_friend', 'gas_tool', 'class_list',
-  'invoice', 'ai_assistant', 'btvn_grader', 'profile',
+  'invoice', 'review_support', 'ai_assistant', 'btvn_grader', 'profile',
 ]);
 
 const TAB_TITLES: Record<TabId, string> = {
@@ -124,6 +125,7 @@ const TAB_TITLES: Record<TabId, string> = {
   gas_tool: 'Nhập Deal & Quản lý Công Nợ',
   class_list: 'Danh sách lớp học',
   invoice: 'Xuất Hoá Đơn Điện Tử',
+  review_support: 'Review Support',
   ai_assistant: 'Trợ Lý AI Nội Bộ (RAG + API)',
   btvn_grader: 'Chấm BTVN Power BI / Power Query (Gemini AI)',
   profile: 'Thông Tin Cá Nhân & Phân Quyền',
@@ -221,6 +223,7 @@ const NAV_GROUPS: NavGroupConfig[] = [
       { id: 'gas_tool', label: 'Nhập Deal & Công Nợ', icon: Wallet },
       { id: 'class_list', label: 'Danh sách lớp học', icon: BookOpen },
       { id: 'invoice', label: 'Xuất hoá đơn', icon: Receipt, url: INVOICE_SCRIPT_URL },
+      { id: 'review_support', label: 'Review Support', icon: ClipboardCheck, url: REVIEW_SUPPORT_SCRIPT_URL },
     ],
   },
   {
@@ -1227,6 +1230,30 @@ function App() {
                       >
                         <Receipt className="w-4 h-4" aria-hidden="true" />
                         <span>Mở Trang Xuất Hoá Đơn (Google Apps Script)</span>
+                        <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                      </a>
+                    </div>
+                  </div>
+                ) : effectiveTab === 'review_support' && canAccessTab(currentUser, 'review_support') ? (
+                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-card p-6 sm:p-10 max-w-2xl mx-auto my-8 text-center space-y-5">
+                    <div className="w-16 h-16 rounded-2xl bg-eztech-light border border-eztech-border text-eztech flex items-center justify-center mx-auto shadow-sm">
+                      <ClipboardCheck className="w-8 h-8" aria-hidden="true" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <h2 className="text-lg font-bold text-navy">Review Support</h2>
+                      <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                        Trang Review Support (Google Apps Script) mở trong cửa sổ riêng để đảm bảo đầy đủ tính năng.
+                      </p>
+                    </div>
+                    <div className="pt-2">
+                      <a
+                        href={REVIEW_SUPPORT_SCRIPT_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-6 py-3 bg-navy hover:bg-eztech text-white text-xs font-semibold rounded-xl shadow-md transition-all cursor-pointer hover:shadow-lg"
+                      >
+                        <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
+                        <span>Mở Review Support</span>
                         <ExternalLink className="w-4 h-4" aria-hidden="true" />
                       </a>
                     </div>

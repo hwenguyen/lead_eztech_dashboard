@@ -20,6 +20,7 @@ export type AppTabId =
   | 'gas_tool'
   | 'class_list'
   | 'invoice'
+  | 'review_support'
   | 'ai_assistant'
   | 'btvn_grader';
 
@@ -37,6 +38,7 @@ export const ALL_APP_TABS: AppTabId[] = [
   'gas_tool',
   'class_list',
   'invoice',
+  'review_support',
   'bot',
   'message_templates',
   'data_export',
@@ -54,6 +56,7 @@ export const CONSULTANT_TABS: AppTabId[] = [
   'message_templates',
   'ai_assistant',
   'invoice',
+  'review_support',
 ];
 
 export const MARKETING_TABS: AppTabId[] = [
@@ -81,6 +84,7 @@ export const TAB_LABELS: Record<AppTabId, string> = {
   gas_tool: 'Nhập Deal & Công Nợ',
   class_list: 'Danh sách lớp học',
   invoice: 'Xuất hoá đơn',
+  review_support: 'Review Support',
   bot: 'Bot Gửi Tin',
   message_templates: 'Kho tin nhắn mẫu',
   data_export: 'Query & Xuất Excel',
@@ -235,6 +239,9 @@ export function canAccessTab(user: AuthUser | null | undefined, tabId: AppTabId)
 
 export const INVOICE_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbywN2OeDtwsqXNW3Z-2j5KJ147auCNsZF6epEoWxzKK1QLO0JQvYYuXTiJWhXlXBm5h/exec';
+
+export const REVIEW_SUPPORT_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbw4JzBivvr-KpLmXSo3yIcFPGMTYjfI5EszP3tch3mQHcAItQdo2YaZ6ynwjrpAVpQ/exec';
 
 export function getTabDataScope(user: AuthUser | null | undefined, tabId: AppTabId): DataScopeType {
   if (!user) return 'personal';

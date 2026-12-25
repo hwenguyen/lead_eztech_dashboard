@@ -33,6 +33,7 @@ ALL_TABS: List[str] = [
     "gas_tool",
     "class_list",
     "invoice",
+    "review_support",
     "bot",
     "message_templates",
     "data_export",
@@ -50,6 +51,7 @@ CONSULTANT_TABS: List[str] = [
     "message_templates",
     "ai_assistant",
     "invoice",
+    "review_support",
 ]
 
 MARKETING_ONLY_TABS: List[str] = [
@@ -81,6 +83,7 @@ TAB_DISPLAY_NAMES: Dict[str, str] = {
     "gas_tool": "Nhập Deal & Công Nợ",
     "class_list": "Danh sách lớp học",
     "invoice": "Xuất hoá đơn",
+    "review_support": "Review Support",
     "bot": "Bot Gửi Tin",
     "message_templates": "Kho tin nhắn mẫu",
     "data_export": "Query & Xuất Excel",
