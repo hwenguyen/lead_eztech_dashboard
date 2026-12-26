@@ -102,6 +102,8 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
 
   const [activeTab, setActiveTab] = useState<MainTab>('leads');
   const [leadBarMode, setLeadBarMode] = useState<LeadBarMode>('type');
+  const [leadTypeFilter, setLeadTypeFilter] = useState<'all' | 'new' | 'recontact'>('all');
+  const [leadTagFilter, setLeadTagFilter] = useState<TagBucket | null>(null);
   const [leadSort, setLeadSort] = useState<LeadSortKey>('total');
   const [showAllLeadPages, setShowAllLeadPages] = useState(false);
 
@@ -195,19 +197,33 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
   }, [safePages]);
 
   // Tab 1: Sorted pages for Lead tab
+  const getLeadPageMetric = useMemo(() => {
+    return (pg: PageMetricItem) => {
+      if (leadBarMode === 'tag' && leadTagFilter) {
+        return pg.tag_stats?.[leadTagFilter] || 0;
+      }
+      if (leadTypeFilter === 'new') return pg.new_leads;
+      if (leadTypeFilter === 'recontact') return pg.recontact_leads;
+      return pg.total_leads;
+    };
+  }, [leadBarMode, leadTagFilter, leadTypeFilter]);
+
   const sortedLeadPages = useMemo(() => {
     const list = [...safePages];
     list.sort((a, b) => {
+      if (leadBarMode === 'tag' && leadTagFilter) {
+        return (b.tag_stats?.[leadTagFilter] || 0) - (a.tag_stats?.[leadTagFilter] || 0) || b.total_leads - a.total_leads;
+      }
       if (leadSort === 'new') return b.new_leads - a.new_leads || b.total_leads - a.total_leads;
       if (leadSort === 'recontact') return b.recontact_leads - a.recontact_leads || b.total_leads - a.total_leads;
       return b.total_leads - a.total_leads || b.new_leads - a.new_leads;
     });
     return list;
-  }, [safePages, leadSort]);
+  }, [safePages, leadSort, leadBarMode, leadTagFilter]);
 
   const maxLeadPageTotal = useMemo(
-    () => Math.max(1, ...sortedLeadPages.map((pg) => pg.total_leads)),
-    [sortedLeadPages]
+    () => Math.max(1, ...sortedLeadPages.map((pg) => getLeadPageMetric(pg))),
+    [sortedLeadPages, getLeadPageMetric]
   );
 
   const visibleLeadPages = showAllLeadPages ? sortedLeadPages : sortedLeadPages.slice(0, 8);
@@ -439,7 +455,7 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                           leadBarMode === 'type' ? 'bg-white text-navy font-semibold shadow-sm' : 'text-slate-500 hover:text-navy'
                         }`}
                       >
-                        Mới / Lại
+                        Lead Mới / Lead Contact Lại
                       </button>
                       <button
                         type="button"
@@ -455,36 +471,113 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                     <select
                       aria-label="Sắp xếp Lead theo Page"
                       value={leadSort}
-                      onChange={(e) => setLeadSort(e.target.value as LeadSortKey)}
+                      onChange={(e) => {
+                        const val = e.target.value as LeadSortKey;
+                        setLeadSort(val);
+                        if (leadBarMode === 'type') {
+                          setLeadTypeFilter(val === 'total' ? 'all' : val);
+                        }
+                      }}
                       className="px-2 py-1 text-[11px] font-medium bg-white text-navy border border-slate-200/90 rounded-lg hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech cursor-pointer"
                     >
                       <option value="total">Tổng Lead</option>
-                      <option value="new">Tạo mới</option>
-                      <option value="recontact">Contact lại</option>
+                      <option value="new">Lead Mới</option>
+                      <option value="recontact">Lead Contact Lại</option>
                     </select>
                   </div>
                 </div>
 
-                {/* Inline Legend */}
-                <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                {/* Clickable Legend Filters */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   {leadBarMode === 'type' ? (
                     <>
-                      <span className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-pressed={leadTypeFilter === 'new'}
+                        onClick={() => {
+                          const next = leadTypeFilter === 'new' ? 'all' : 'new';
+                          setLeadTypeFilter(next);
+                          setLeadSort(next === 'all' ? 'total' : next);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors cursor-pointer ${
+                          leadTypeFilter === 'new'
+                            ? 'bg-eztech-light border-eztech-border text-eztech font-semibold'
+                            : leadTypeFilter === 'recontact'
+                            ? 'bg-transparent border-slate-200/70 text-slate-400 hover:text-navy opacity-60 hover:opacity-100'
+                            : 'bg-slate-50 border-slate-200/80 text-slate-600 hover:text-navy hover:border-slate-300'
+                        }`}
+                      >
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: NEW_LEAD_COLOR }} aria-hidden="true" />
                         Lead mới
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={leadTypeFilter === 'recontact'}
+                        onClick={() => {
+                          const next = leadTypeFilter === 'recontact' ? 'all' : 'recontact';
+                          setLeadTypeFilter(next);
+                          setLeadSort(next === 'all' ? 'total' : next);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors cursor-pointer ${
+                          leadTypeFilter === 'recontact'
+                            ? 'bg-eztech-light border-eztech-border text-eztech font-semibold'
+                            : leadTypeFilter === 'new'
+                            ? 'bg-transparent border-slate-200/70 text-slate-400 hover:text-navy opacity-60 hover:opacity-100'
+                            : 'bg-slate-50 border-slate-200/80 text-slate-600 hover:text-navy hover:border-slate-300'
+                        }`}
+                      >
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: RECONTACT_COLOR }} aria-hidden="true" />
                         Contact lại
-                      </span>
+                      </button>
+                      {leadTypeFilter !== 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLeadTypeFilter('all');
+                            setLeadSort('total');
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-slate-400 hover:text-navy transition-colors cursor-pointer"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                          Hiện cả 2
+                        </button>
+                      )}
                     </>
                   ) : (
-                    TAG_BUCKETS.map((b) => (
-                      <span key={b} className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: getTagColor(b) }} aria-hidden="true" />
-                        {b}
-                      </span>
-                    ))
+                    <>
+                      {TAG_BUCKETS.map((b) => {
+                        const isTagActive = leadTagFilter === b;
+                        const isDimmed = leadTagFilter !== null && !isTagActive;
+                        return (
+                          <button
+                            key={b}
+                            type="button"
+                            aria-pressed={isTagActive}
+                            onClick={() => setLeadTagFilter(isTagActive ? null : b)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors cursor-pointer ${
+                              isTagActive
+                                ? 'bg-eztech-light border-eztech-border text-eztech font-semibold'
+                                : isDimmed
+                                ? 'bg-transparent border-slate-200/70 text-slate-400 hover:text-navy opacity-60 hover:opacity-100'
+                                : 'bg-slate-50 border-slate-200/80 text-slate-600 hover:text-navy hover:border-slate-300'
+                            }`}
+                          >
+                            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: getTagColor(b) }} aria-hidden="true" />
+                            {b}
+                          </button>
+                        );
+                      })}
+                      {leadTagFilter !== null && (
+                        <button
+                          type="button"
+                          onClick={() => setLeadTagFilter(null)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-slate-400 hover:text-navy transition-colors cursor-pointer"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                          Tất cả
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -543,11 +636,17 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                           </span>
                           <div className="flex items-center gap-2 shrink-0 tabular-nums">
                             <span className="font-semibold text-navy">
-                              {pg.total_leads.toLocaleString()}
+                              {getLeadPageMetric(pg).toLocaleString()}
                             </span>
                             <span className="text-[11px] text-slate-400">
                               {leadBarMode === 'type'
-                                ? `Mới ${pg.new_leads.toLocaleString()} • Lại ${pg.recontact_leads.toLocaleString()}`
+                                ? leadTypeFilter === 'new'
+                                  ? `${fmtPct(pg.new_leads, pg.total_leads)}% tổng`
+                                  : leadTypeFilter === 'recontact'
+                                  ? `${fmtPct(pg.recontact_leads, pg.total_leads)}% tổng`
+                                  : `Mới ${pg.new_leads.toLocaleString()} • Lại ${pg.recontact_leads.toLocaleString()}`
+                                : leadTagFilter
+                                ? `${fmtPct(pg.tag_stats?.[leadTagFilter] || 0, pg.total_leads)}% tổng`
                                 : topBucketCount > 0
                                 ? `${topBucket} ${topBucketCount.toLocaleString()}`
                                 : '—'}
@@ -558,7 +657,7 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                         <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden flex gap-px">
                           {leadBarMode === 'type' ? (
                             <>
-                              {pg.new_leads > 0 && (
+                              {leadTypeFilter !== 'recontact' && pg.new_leads > 0 && (
                                 <span
                                   className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
                                   style={{
@@ -567,7 +666,7 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                                   }}
                                 />
                               )}
-                              {pg.recontact_leads > 0 && (
+                              {leadTypeFilter !== 'new' && pg.recontact_leads > 0 && (
                                 <span
                                   className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
                                   style={{
@@ -579,6 +678,7 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                             </>
                           ) : (
                             TAG_BUCKETS.map((b) => {
+                              if (leadTagFilter && leadTagFilter !== b) return null;
                               const val = pg.tag_stats?.[b] || 0;
                               if (val <= 0) return null;
                               return (
@@ -620,100 +720,125 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
 
               {/* Right: Lead by Tag Group */}
               <div className="lg:col-span-5 min-w-0 lg:border-l lg:border-slate-100 lg:pl-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-navy">Theo nhóm Tag</span>
-                  <span className="text-[11px] text-slate-400 tabular-nums">
-                    {bucketTotals.totalLeadsAll.toLocaleString()} lead
-                  </span>
-                </div>
+                {(() => {
+                  const scopedRightTotal =
+                    bucketTotals.hasLeadSplit && leadTypeFilter === 'new'
+                      ? TAG_BUCKETS.reduce((s, b) => s + bucketTotals.byBucket[b].newLeads, 0)
+                      : bucketTotals.hasLeadSplit && leadTypeFilter === 'recontact'
+                      ? TAG_BUCKETS.reduce((s, b) => s + bucketTotals.byBucket[b].recontactLeads, 0)
+                      : bucketTotals.totalLeadsAll;
+                  const barBase = Math.max(1, scopedRightTotal);
 
-                <div className="space-y-2.5">
-                  {TAG_BUCKETS.map((bucket) => {
-                    const stats = bucketTotals.byBucket[bucket];
-                    const isSelected = selectedTagCategory === bucket;
-                    const color = getTagColor(bucket);
-                    const totalShare = fmtPct(stats.totalLeads, bucketTotals.totalLeadsAll);
-                    const barBase = Math.max(1, bucketTotals.totalLeadsAll);
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-navy">
+                          {bucketTotals.hasLeadSplit && leadTypeFilter === 'new'
+                            ? 'Theo nhóm Tag (Lead mới)'
+                            : bucketTotals.hasLeadSplit && leadTypeFilter === 'recontact'
+                            ? 'Theo nhóm Tag (Contact lại)'
+                            : 'Theo nhóm Tag'}
+                        </span>
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          {scopedRightTotal.toLocaleString()} lead
+                        </span>
+                      </div>
 
-                    return (
-                      <button
-                        key={bucket}
-                        type="button"
-                        disabled={!onSelectTagCategory}
-                        aria-pressed={onSelectTagCategory ? isSelected : undefined}
-                        onClick={() => {
-                          if (!onSelectTagCategory) return;
-                          onSelectTagCategory(isSelected ? null : bucket);
-                        }}
-                        className={`w-full text-left p-3 rounded-xl border transition-colors ${
-                          onSelectTagCategory ? 'cursor-pointer' : 'cursor-default'
-                        } ${
-                          isSelected
-                            ? 'bg-eztech-light border-eztech-border'
-                            : 'bg-slate-50 border-slate-200/70 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
-                          <span className="inline-flex items-center gap-2 font-medium text-navy">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: color }}
-                              aria-hidden="true"
-                            />
-                            {bucket}
-                          </span>
-                          <span className="tabular-nums font-semibold text-navy">
-                            {stats.totalLeads.toLocaleString()}{' '}
-                            <span className="font-normal text-slate-400">({totalShare}%)</span>
-                          </span>
-                        </div>
+                      <div className="space-y-2.5">
+                        {TAG_BUCKETS.map((bucket) => {
+                          const stats = bucketTotals.byBucket[bucket];
+                          const isSelected = selectedTagCategory === bucket;
+                          const color = getTagColor(bucket);
+                          const shownCount =
+                            bucketTotals.hasLeadSplit && leadTypeFilter === 'new'
+                              ? stats.newLeads
+                              : bucketTotals.hasLeadSplit && leadTypeFilter === 'recontact'
+                              ? stats.recontactLeads
+                              : stats.totalLeads;
+                          const totalShare = fmtPct(shownCount, scopedRightTotal);
 
-                        <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden flex">
-                          {bucketTotals.hasLeadSplit ? (
-                            <>
-                              {stats.newLeads > 0 && (
-                                <span
-                                  className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
-                                  style={{
-                                    width: `${(stats.newLeads / barBase) * 100}%`,
-                                    backgroundColor: color,
-                                  }}
-                                />
+                          return (
+                            <button
+                              key={bucket}
+                              type="button"
+                              disabled={!onSelectTagCategory}
+                              aria-pressed={onSelectTagCategory ? isSelected : undefined}
+                              onClick={() => {
+                                if (!onSelectTagCategory) return;
+                                onSelectTagCategory(isSelected ? null : bucket);
+                              }}
+                              className={`w-full text-left p-3 rounded-xl border transition-colors ${
+                                onSelectTagCategory ? 'cursor-pointer' : 'cursor-default'
+                              } ${
+                                isSelected
+                                  ? 'bg-eztech-light border-eztech-border'
+                                  : 'bg-slate-50 border-slate-200/70 hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                                <span className="inline-flex items-center gap-2 font-medium text-navy">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: color }}
+                                    aria-hidden="true"
+                                  />
+                                  {bucket}
+                                </span>
+                                <span className="tabular-nums font-semibold text-navy">
+                                  {shownCount.toLocaleString()}{' '}
+                                  <span className="font-normal text-slate-400">({totalShare}%)</span>
+                                </span>
+                              </div>
+
+                              <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden flex">
+                                {bucketTotals.hasLeadSplit && leadTypeFilter === 'all' ? (
+                                  <>
+                                    {stats.newLeads > 0 && (
+                                      <span
+                                        className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                        style={{
+                                          width: `${(stats.newLeads / barBase) * 100}%`,
+                                          backgroundColor: color,
+                                        }}
+                                      />
+                                    )}
+                                    {stats.recontactLeads > 0 && (
+                                      <span
+                                        className="h-full opacity-40 transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                        style={{
+                                          width: `${(stats.recontactLeads / barBase) * 100}%`,
+                                          backgroundColor: color,
+                                        }}
+                                      />
+                                    )}
+                                  </>
+                                ) : (
+                                  shownCount > 0 && (
+                                    <span
+                                      className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                      style={{
+                                        width: `${(shownCount / barBase) * 100}%`,
+                                        backgroundColor: color,
+                                      }}
+                                    />
+                                  )
+                                )}
+                              </div>
+
+                              {bucketTotals.hasLeadSplit && (
+                                <div className="mt-1.5 text-[11px] text-slate-500 tabular-nums">
+                                  Mới <strong className="text-navy font-semibold">{stats.newLeads.toLocaleString()}</strong>
+                                  {' • '}
+                                  Contact lại <strong className="text-navy font-semibold">{stats.recontactLeads.toLocaleString()}</strong>
+                                </div>
                               )}
-                              {stats.recontactLeads > 0 && (
-                                <span
-                                  className="h-full opacity-40 transition-[width] duration-300 ease-out motion-reduce:transition-none"
-                                  style={{
-                                    width: `${(stats.recontactLeads / barBase) * 100}%`,
-                                    backgroundColor: color,
-                                  }}
-                                />
-                              )}
-                            </>
-                          ) : (
-                            stats.totalLeads > 0 && (
-                              <span
-                                className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
-                                style={{
-                                  width: `${(stats.totalLeads / barBase) * 100}%`,
-                                  backgroundColor: color,
-                                }}
-                              />
-                            )
-                          )}
-                        </div>
-
-                        {bucketTotals.hasLeadSplit && (
-                          <div className="mt-1.5 text-[11px] text-slate-500 tabular-nums">
-                            Mới <strong className="text-navy font-semibold">{stats.newLeads.toLocaleString()}</strong>
-                            {' • '}
-                            Contact lại <strong className="text-navy font-semibold">{stats.recontactLeads.toLocaleString()}</strong>
-                          </div>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}
