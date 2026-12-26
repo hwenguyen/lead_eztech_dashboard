@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { PieChart, Pie, Cell, Sector, Tooltip, ResponsiveContainer } from 'recharts';
+import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
 
 interface StatsPieChartProps {
   title: string;
@@ -16,33 +16,6 @@ interface StatsPieChartProps {
 const COLORS = ['#1E5BD6', 'var(--ez-chart-navy)', '#F5B400', '#3B82F6', '#64748B', '#10B981', '#94A3B8', '#CBD5E1'];
 // Light-luminance slices need dark ink to satisfy WCAG AA contrast
 const LIGHT_SLICE_COLORS = new Set(['#F5B400', '#FFC107', '#CBD5E1', '#94A3B8']);
-
-const renderActiveDonutShape = (props: any) => {
-  const { cx, cy, innerRadius, outerRadius, startAngle, endAngle, fill } = props;
-  return (
-    <g>
-      <Sector
-        cx={cx}
-        cy={cy}
-        innerRadius={innerRadius}
-        outerRadius={outerRadius + 5}
-        startAngle={startAngle}
-        endAngle={endAngle}
-        fill={fill}
-      />
-      <Sector
-        cx={cx}
-        cy={cy}
-        innerRadius={outerRadius + 8}
-        outerRadius={outerRadius + 10}
-        startAngle={startAngle}
-        endAngle={endAngle}
-        fill={fill}
-        fillOpacity={0.22}
-      />
-    </g>
-  );
-};
 
 const CustomLabel = ({
   cx,
@@ -198,7 +171,6 @@ export const StatsPieChart = React.memo(function StatsPieChart({
   }, [data, selectedKey]);
 
   const activePieIndex = hoveredIndex !== null ? hoveredIndex : selectedIndex >= 0 ? selectedIndex : undefined;
-  const focusedItem = activePieIndex !== undefined ? data[activePieIndex] : undefined;
 
   const handleToggle = (name: string) => {
     if (!onSelectKey) return;
@@ -221,90 +193,61 @@ export const StatsPieChart = React.memo(function StatsPieChart({
 
       {data.length > 0 ? (
         <>
-          <div className="relative h-[180px] w-full">
-            <ResponsiveContainer width="100%" height={180}>
-              <PieChart>
-                <Pie
-                  data={data}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={46}
-                  outerRadius={76}
-                  paddingAngle={2}
-                  dataKey="value"
-                  labelLine={false}
-                  label={(props) => (
-                    <CustomLabel {...props} fill={data[props.index]?.color} />
-                  )}
-                  activeIndex={activePieIndex}
-                  activeShape={renderActiveDonutShape}
-                  animationDuration={450}
-                  animationEasing="ease-out"
-                  onMouseEnter={(_, index) => setHoveredIndex(index)}
-                  onMouseLeave={() => setHoveredIndex(null)}
-                  onClick={(_, index) => {
-                    const item = data[index];
-                    if (item) handleToggle(item.name);
-                  }}
-                >
-                  {data.map((item, idx) => {
-                    const isActive =
-                      activePieIndex !== undefined
-                        ? activePieIndex === idx
-                        : !selectedKey || selectedKey === item.name;
-                    return (
-                      <Cell
-                        key={item.name}
-                        fill={item.color}
-                        fillOpacity={isActive ? 1 : 0.28}
-                        stroke={selectedKey === item.name ? 'var(--ez-card)' : 'none'}
-                        strokeWidth={selectedKey === item.name ? 2 : 0}
-                        style={{
-                          cursor: onSelectKey ? 'pointer' : 'default',
-                          transition: 'fill-opacity 180ms ease',
-                        }}
-                      />
-                    );
-                  })}
-                </Pie>
-                <Tooltip
-                  content={
-                    <StatsPieTooltip
-                      unit={unit}
-                      total={total}
-                      selectedKey={selectedKey}
-                      clickable={!!onSelectKey}
-                      breakdownMap={breakdownMap}
+          <ResponsiveContainer width="100%" height={170}>
+            <PieChart>
+              <Pie
+                data={data}
+                cx="50%"
+                cy="50%"
+                innerRadius={42}
+                outerRadius={76}
+                paddingAngle={2}
+                dataKey="value"
+                labelLine={false}
+                label={(props) => (
+                  <CustomLabel {...props} fill={data[props.index]?.color} />
+                )}
+                animationDuration={250}
+                onMouseEnter={(_, index) => setHoveredIndex(index)}
+                onMouseLeave={() => setHoveredIndex(null)}
+                onClick={(_, index) => {
+                  const item = data[index];
+                  if (item) handleToggle(item.name);
+                }}
+              >
+                {data.map((item, idx) => {
+                  const isActive =
+                    activePieIndex !== undefined
+                      ? activePieIndex === idx
+                      : !selectedKey || selectedKey === item.name;
+                  return (
+                    <Cell
+                      key={item.name}
+                      fill={item.color}
+                      fillOpacity={isActive ? 1 : 0.25}
+                      stroke={selectedKey === item.name ? 'var(--ez-card)' : 'none'}
+                      strokeWidth={selectedKey === item.name ? 2 : 0}
+                      style={{
+                        cursor: onSelectKey ? 'pointer' : 'default',
+                        transition: 'fill-opacity 180ms ease',
+                      }}
                     />
-                  }
-                />
-              </PieChart>
-            </ResponsiveContainer>
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-10">
-              {focusedItem ? (
-                <>
-                  <span className="text-[13px] font-bold font-mono text-navy leading-tight tabular-nums">
-                    {total > 0 ? `${((focusedItem.value / total) * 100).toFixed(0)}%` : '0%'}
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-500 leading-tight tabular-nums">
-                    {focusedItem.value.toLocaleString()}
-                  </span>
-                  <span className="text-[9px] text-slate-400 truncate max-w-[78px] leading-tight mt-0.5">
-                    {focusedItem.name}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="text-[15px] font-bold font-mono text-navy leading-tight tabular-nums">
-                    {total.toLocaleString()}
-                  </span>
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider leading-tight mt-0.5">
-                    {unit}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
+                  );
+                })}
+              </Pie>
+              <Tooltip
+                content={
+                  <StatsPieTooltip
+                    unit={unit}
+                    total={total}
+                    selectedKey={selectedKey}
+                    clickable={!!onSelectKey}
+                    breakdownMap={breakdownMap}
+                  />
+                }
+              />
+            </PieChart>
+          </ResponsiveContainer>
 
           <div
             className="mt-3 pt-3 border-t border-slate-100 max-h-[116px] overflow-y-auto space-y-1 pr-1 custom-scrollbar"

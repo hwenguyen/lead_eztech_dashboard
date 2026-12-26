@@ -184,7 +184,7 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
               </button>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+          <div className="flex items-center gap-3.5 text-[11px] font-medium text-slate-500">
             {AREA_SERIES.map((s) => {
               const isHidden = hiddenSeries.has(s.key);
               return (
@@ -193,16 +193,14 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                   type="button"
                   aria-pressed={!isHidden}
                   onClick={() => toggleSeries(s.key)}
-                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border transition-all cursor-pointer active:scale-[0.97] ${
-                    isHidden
-                      ? 'bg-slate-50 text-slate-400 border-slate-200/70 line-through opacity-70'
-                      : 'bg-white text-slate-600 border-slate-200 hover:border-eztech-border hover:text-navy'
+                  className={`flex items-center gap-1.5 transition-opacity cursor-pointer hover:text-navy ${
+                    isHidden ? 'opacity-40 line-through' : ''
                   }`}
                   title={isHidden ? `Hiện ${s.label}` : `Ẩn ${s.label}`}
                 >
                   <span
                     className="w-2 h-2 rounded-full inline-block shrink-0"
-                    style={{ backgroundColor: s.color, opacity: isHidden ? 0.35 : 1 }}
+                    style={{ backgroundColor: s.color }}
                   />
                   {s.label}
                 </button>
@@ -220,16 +218,16 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
             >
               <defs>
                 <linearGradient id={gradNew} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#1E5BD6" stopOpacity={0.22} />
-                  <stop offset="95%" stopColor="#1E5BD6" stopOpacity={0.02} />
+                  <stop offset="5%" stopColor="#1E5BD6" stopOpacity={0.16} />
+                  <stop offset="95%" stopColor="#1E5BD6" stopOpacity={0} />
                 </linearGradient>
                 <linearGradient id={gradContact} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="var(--ez-chart-navy)" stopOpacity={0.22} />
-                  <stop offset="95%" stopColor="var(--ez-chart-navy)" stopOpacity={0.02} />
+                  <stop offset="5%" stopColor="var(--ez-chart-navy)" stopOpacity={0.14} />
+                  <stop offset="95%" stopColor="var(--ez-chart-navy)" stopOpacity={0} />
                 </linearGradient>
                 <linearGradient id={gradPhone} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#F5B400" stopOpacity={0.22} />
-                  <stop offset="95%" stopColor="#F5B400" stopOpacity={0.02} />
+                  <stop offset="5%" stopColor="#F5B400" stopOpacity={0.18} />
+                  <stop offset="95%" stopColor="#F5B400" stopOpacity={0} />
                 </linearGradient>
               </defs>
               <XAxis dataKey="date" tickFormatter={formatAxisDate} stroke="var(--ez-chart-axis)" fontSize={11} tickLine={false} axisLine={false} />
@@ -249,9 +247,8 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                   fillOpacity={1}
                   fill={`url(#${gradNew})`}
                   dot={renderSeriesDot('#1E5BD6', selectedDate, data.length)}
-                  activeDot={{ r: 6, strokeWidth: 2.5, stroke: 'var(--ez-card)', cursor: 'pointer' }}
-                  animationDuration={450}
-                  animationEasing="ease-out"
+                  activeDot={{ r: 5, strokeWidth: 2, cursor: 'pointer' }}
+                  animationDuration={250}
                 />
               )}
               {!hiddenSeries.has('recontact_leads') && (
@@ -264,9 +261,8 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                   fillOpacity={1}
                   fill={`url(#${gradContact})`}
                   dot={renderSeriesDot('var(--ez-chart-navy)', selectedDate, data.length)}
-                  activeDot={{ r: 6, strokeWidth: 2.5, stroke: 'var(--ez-card)', cursor: 'pointer' }}
-                  animationDuration={450}
-                  animationEasing="ease-out"
+                  activeDot={{ r: 5, strokeWidth: 2, cursor: 'pointer' }}
+                  animationDuration={250}
                 />
               )}
               {!hiddenSeries.has('phone_leads') && (
@@ -279,9 +275,8 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                   fillOpacity={1}
                   fill={`url(#${gradPhone})`}
                   dot={renderSeriesDot('#F5B400', selectedDate, data.length)}
-                  activeDot={{ r: 6, strokeWidth: 2.5, stroke: 'var(--ez-card)', cursor: 'pointer' }}
-                  animationDuration={450}
-                  animationEasing="ease-out"
+                  activeDot={{ r: 5, strokeWidth: 2, cursor: 'pointer' }}
+                  animationDuration={250}
                 />
               )}
             </AreaChart>
@@ -344,8 +339,7 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                 stackId={barMode === 'stacked' ? 'day' : undefined}
                 fill="#1E5BD6"
                 radius={barMode === 'stacked' ? [0, 0, 0, 0] : [3, 3, 0, 0]}
-                animationDuration={450}
-                animationEasing="ease-out"
+                animationDuration={250}
               >
                 {data.map((entry) => (
                   <Cell
@@ -361,8 +355,7 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                 stackId={barMode === 'stacked' ? 'day' : undefined}
                 fill="var(--ez-chart-navy)"
                 radius={[3, 3, 0, 0]}
-                animationDuration={450}
-                animationEasing="ease-out"
+                animationDuration={250}
               >
                 {data.map((entry) => (
                   <Cell
