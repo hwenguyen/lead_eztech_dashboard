@@ -14,6 +14,7 @@ import { LeadTable } from './components/LeadTable';
 import { RatioChart } from './components/RatioChart';
 import { StatsPieChart } from './components/StatsPieChart';
 import { PageBreakdownSection } from './components/PageBreakdownSection';
+import { PageSkeleton } from './components/PageSkeleton';
 import { ThemeToggle } from './components/ThemeToggle';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ErrorBanner } from './components/ErrorBanner';
@@ -166,14 +167,7 @@ function SidebarTikTokIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-const TabLoadingFallback = () => (
-  <div className="flex items-center justify-center py-24">
-    <div className="flex flex-col items-center gap-3">
-      <div className="animate-spin rounded-full h-8 w-8 border-2 border-slate-200 border-t-brand-500" />
-      <p className="text-xs font-medium text-slate-400">Đang tải giao diện...</p>
-    </div>
-  </div>
-);
+const TabLoadingFallback = () => <PageSkeleton variant="page" />;
 
 type NavGroupId = 'analytics' | 'sales' | 'automation' | 'ai_edu';
 
@@ -1416,12 +1410,7 @@ function App() {
                     )}
 
                     {loading && !summary ? (
-                      <div className="flex items-center justify-center py-24">
-                        <div className="flex flex-col items-center gap-3">
-                          <div className="animate-spin rounded-full h-8 w-8 border-2 border-slate-200 border-t-brand-500" />
-                          <p className="text-xs font-medium text-slate-400">Đang đồng bộ dữ liệu...</p>
-                        </div>
-                      </div>
+                      <PageSkeleton variant="overview" />
                     ) : (
                       <>
                         {/* KPIs - 6 cards: Unified EzTech Navy/Blue for Leads & EzTech Gold for Phone Conversions */}
