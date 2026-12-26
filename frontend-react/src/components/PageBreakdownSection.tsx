@@ -15,6 +15,7 @@ type LeadSortKey = 'total' | 'new' | 'recontact';
 type PhoneSegment = 'all' | 'new' | 'recontact';
 type PhoneSortKey = 'phones' | 'rate';
 type TagSortKey = 'leads' | 'phones' | 'rate';
+type TagViewMode = 'by_page' | 'by_tag';
 
 interface PageBreakdownSectionProps {
   pages?: PageMetricItem[];
@@ -114,7 +115,18 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
   const [tagSearch, setTagSearch] = useState('');
   const [tagGroupFilter, setTagGroupFilter] = useState<'all' | TagBucket>('all');
   const [tagSort, setTagSort] = useState<TagSortKey>('leads');
+  const [tagViewMode, setTagViewMode] = useState<TagViewMode>('by_page');
+  const [collapsedTagPages, setCollapsedTagPages] = useState<Set<string>>(() => new Set());
   const [tooltip, setTooltip] = useState<HoverTooltipData | null>(null);
+
+  const toggleTagPageCollapse = (pgId: string) => {
+    setCollapsedTagPages((prev) => {
+      const next = new Set(prev);
+      if (next.has(pgId)) next.delete(pgId);
+      else next.add(pgId);
+      return next;
+    });
+  };
 
   const showTooltip = (e: React.MouseEvent, data: Omit<HoverTooltipData, 'x' | 'y'>) => {
     setTooltip({ ...data, x: e.clientX, y: e.clientY });
@@ -340,6 +352,98 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
     });
 
     return list;
+  }, [safePages, sanitizeBreakdown, tagSearch, tagGroupFilter, tagSort]);
+
+  // Tab 3 (Grouped by Page): Each Page with its filtered/sorted Tags
+  const tagRowsByPage = useMemo(() => {
+    const cleanMap = (raw?: Record<string, Record<string, number>>) =>
+      sanitizeBreakdown ? sanitizeBreakdown(raw) : raw;
+    const q = tagSearch.trim().toLowerCase();
+
+    const groups = safePages
+      .map((pg) => {
+        const totalBd = cleanMap(pg.tag_breakdown) || {};
+        const newBd = cleanMap(pg.new_tag_breakdown) || {};
+        const reBd = cleanMap(pg.recontact_tag_breakdown) || {};
+        const phoneBd = cleanMap(pg.phone_tag_breakdown) || {};
+        const pgHasSplit = Boolean(pg.new_tag_breakdown || pg.recontact_tag_breakdown);
+        const pgHasPhones = Boolean(pg.phone_tag_breakdown);
+        const pageNameMatches = q ? pg.page_id.toLowerCase().includes(q) : true;
+
+        const tags: Array<{
+          key: string;
+          bucket: TagBucket;
+          tag: string;
+          totalLeads: number;
+          newLeads: number;
+          recontactLeads: number;
+          phones: number;
+          hasSplit: boolean;
+          hasPhones: boolean;
+        }> = [];
+
+        for (const bucket of TAG_BUCKETS) {
+          if (tagGroupFilter !== 'all' && bucket !== tagGroupFilter) continue;
+          const entries = totalBd[bucket] || {};
+          for (const [tag, count] of Object.entries(entries)) {
+            if (count <= 0) continue;
+            if (q && !pageNameMatches) {
+              const matchTag = tag.toLowerCase().includes(q) || bucket.toLowerCase().includes(q);
+              if (!matchTag) continue;
+            }
+            tags.push({
+              key: `${pg.page_id}::${bucket}::${tag}`,
+              bucket,
+              tag,
+              totalLeads: count,
+              newLeads: pgHasSplit ? newBd[bucket]?.[tag] || 0 : 0,
+              recontactLeads: pgHasSplit ? reBd[bucket]?.[tag] || 0 : 0,
+              phones: pgHasPhones ? phoneBd[bucket]?.[tag] || 0 : 0,
+              hasSplit: pgHasSplit,
+              hasPhones: pgHasPhones,
+            });
+          }
+        }
+
+        tags.sort((a, b) => {
+          if (tagSort === 'phones') return b.phones - a.phones || b.totalLeads - a.totalLeads;
+          if (tagSort === 'rate') {
+            const ra = a.totalLeads > 0 ? a.phones / a.totalLeads : 0;
+            const rb = b.totalLeads > 0 ? b.phones / b.totalLeads : 0;
+            return rb - ra || b.phones - a.phones;
+          }
+          return b.totalLeads - a.totalLeads || b.phones - a.phones;
+        });
+
+        const totalLeads = tags.reduce((s, t) => s + t.totalLeads, 0);
+        const newLeads = tags.reduce((s, t) => s + t.newLeads, 0);
+        const recontactLeads = tags.reduce((s, t) => s + t.recontactLeads, 0);
+        const phones = tags.reduce((s, t) => s + t.phones, 0);
+
+        return {
+          pageId: pg.page_id,
+          tags,
+          totalLeads,
+          newLeads,
+          recontactLeads,
+          phones,
+          hasSplit: pgHasSplit,
+          hasPhones: pgHasPhones,
+        };
+      })
+      .filter((g) => g.tags.length > 0);
+
+    groups.sort((a, b) => {
+      if (tagSort === 'phones') return b.phones - a.phones || b.totalLeads - a.totalLeads;
+      if (tagSort === 'rate') {
+        const ra = a.totalLeads > 0 ? a.phones / a.totalLeads : 0;
+        const rb = b.totalLeads > 0 ? b.phones / b.totalLeads : 0;
+        return rb - ra || b.phones - a.phones;
+      }
+      return b.totalLeads - a.totalLeads || b.phones - a.phones;
+    });
+
+    return groups;
   }, [safePages, sanitizeBreakdown, tagSearch, tagGroupFilter, tagSort]);
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1200,20 +1304,49 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                   </div>
                 </div>
 
-                <select
-                  aria-label="Sắp xếp bảng loại Tag"
-                  value={tagSort}
-                  onChange={(e) => setTagSort(e.target.value as TagSortKey)}
-                  className="px-2.5 py-1.5 text-[11px] font-medium bg-white text-navy border border-slate-200/90 rounded-lg hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech cursor-pointer"
-                >
-                  <option value="leads">Tổng Lead</option>
-                  <option value="phones">SĐT thu được</option>
-                  <option value="rate">Tỉ lệ SĐT %</option>
-                </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label="Chế độ gộp bảng loại Tag"
+                    className="inline-flex items-center bg-slate-100 border border-slate-200/80 rounded-lg p-0.5 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={tagViewMode === 'by_page'}
+                      onClick={() => setTagViewMode('by_page')}
+                      className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                        tagViewMode === 'by_page' ? 'bg-white text-navy font-semibold shadow-sm' : 'text-slate-500 hover:text-navy'
+                      }`}
+                    >
+                      Theo Page
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={tagViewMode === 'by_tag'}
+                      onClick={() => setTagViewMode('by_tag')}
+                      className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                        tagViewMode === 'by_tag' ? 'bg-white text-navy font-semibold shadow-sm' : 'text-slate-500 hover:text-navy'
+                      }`}
+                    >
+                      Theo Tag
+                    </button>
+                  </div>
+
+                  <select
+                    aria-label="Sắp xếp bảng loại Tag"
+                    value={tagSort}
+                    onChange={(e) => setTagSort(e.target.value as TagSortKey)}
+                    className="px-2.5 py-1.5 text-[11px] font-medium bg-white text-navy border border-slate-200/90 rounded-lg hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech cursor-pointer"
+                  >
+                    <option value="leads">Tổng Lead</option>
+                    <option value="phones">SĐT thu được</option>
+                    <option value="rate">Tỉ lệ SĐT %</option>
+                  </select>
+                </div>
               </div>
 
               {/* Minimalist Scrollable Table */}
-              <div className="max-h-[380px] overflow-auto custom-scrollbar rounded-xl border border-slate-200/80">
+              <div className="max-h-[420px] overflow-auto custom-scrollbar rounded-xl border border-slate-200/80">
                 <table className="w-full text-xs text-left border-collapse">
                   <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200/80">
                     <tr className="text-[11px] font-semibold text-slate-500 uppercase tracking-[0.04em]">
@@ -1222,11 +1355,166 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                       <th scope="col" className="px-3.5 py-2.5 text-right whitespace-nowrap">Tổng Lead</th>
                       <th scope="col" className="px-3.5 py-2.5 text-right whitespace-nowrap">Mới / Lại</th>
                       <th scope="col" className="px-3.5 py-2.5 text-right whitespace-nowrap">SĐT (%)</th>
-                      <th scope="col" className="px-3.5 py-2.5 whitespace-nowrap">Page phát sinh</th>
+                      {tagViewMode === 'by_tag' && (
+                        <th scope="col" className="px-3.5 py-2.5 whitespace-nowrap">Page phát sinh</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {tagDictionaryRows.length === 0 ? (
+                    {tagViewMode === 'by_page' ? (
+                      tagRowsByPage.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center text-slate-400 text-xs">
+                            Không tìm thấy tag phù hợp với bộ lọc hiện tại.
+                          </td>
+                        </tr>
+                      ) : (
+                        tagRowsByPage.map((group) => {
+                          const isCollapsed = collapsedTagPages.has(group.pageId);
+                          const isSelectedPage = selectedPageSet.has(group.pageId);
+                          const groupPhoneRate = group.totalLeads > 0 ? (group.phones / group.totalLeads) * 100 : 0;
+
+                          return (
+                            <React.Fragment key={group.pageId}>
+                              <tr className="bg-slate-50/80 border-t border-slate-200/70">
+                                <td colSpan={2} className="px-3.5 py-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <button
+                                      type="button"
+                                      aria-expanded={!isCollapsed}
+                                      onClick={() => toggleTagPageCollapse(group.pageId)}
+                                      className="inline-flex items-center gap-1.5 font-semibold text-navy hover:text-eztech transition-colors cursor-pointer min-w-0"
+                                    >
+                                      <ChevronDown
+                                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                                          isCollapsed ? '-rotate-90' : ''
+                                        }`}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="truncate" title={group.pageId}>
+                                        {group.pageId}
+                                      </span>
+                                    </button>
+                                    <span className="text-[11px] font-medium text-slate-400 shrink-0 tabular-nums">
+                                      ({group.tags.length} tag)
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectPage(group.pageId)}
+                                      className={`ml-auto sm:ml-1 px-1.5 py-0.5 rounded-md border text-[10px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                                        isSelectedPage
+                                          ? 'bg-eztech-light border-eztech-border text-eztech'
+                                          : 'bg-white border-slate-200/80 text-slate-500 hover:text-eztech hover:border-eztech-border'
+                                      }`}
+                                    >
+                                      {isSelectedPage ? 'Đang lọc' : 'Lọc page'}
+                                    </button>
+                                  </div>
+                                </td>
+                                <td className="px-3.5 py-2 text-right font-bold text-navy tabular-nums whitespace-nowrap">
+                                  {group.totalLeads.toLocaleString()}
+                                </td>
+                                <td className="px-3.5 py-2 text-right text-slate-500 tabular-nums whitespace-nowrap">
+                                  {group.hasSplit ? (
+                                    <>
+                                      <span className="text-navy font-semibold">{group.newLeads.toLocaleString()}</span>
+                                      {' / '}
+                                      <span>{group.recontactLeads.toLocaleString()}</span>
+                                    </>
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                                <td className="px-3.5 py-2 text-right tabular-nums whitespace-nowrap">
+                                  {group.hasPhones ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <span className="font-bold text-navy">{group.phones.toLocaleString()}</span>
+                                      <span className="text-slate-400">({groupPhoneRate.toFixed(1)}%)</span>
+                                    </span>
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                              </tr>
+                              {!isCollapsed &&
+                                group.tags.map((row) => {
+                                  const phoneRate = row.totalLeads > 0 ? (row.phones / row.totalLeads) * 100 : 0;
+                                  return (
+                                    <tr
+                                      key={row.key}
+                                      onMouseEnter={(e) =>
+                                        showTooltip(e, {
+                                          title: row.tag,
+                                          subtitle: `${group.pageId} • Nhóm: ${row.bucket}`,
+                                          rows: [
+                                            {
+                                              label: 'Tổng Lead',
+                                              value: `${row.totalLeads.toLocaleString()} (${fmtPct(row.totalLeads, group.totalLeads)}% page)`,
+                                              color: getTagColor(row.bucket),
+                                            },
+                                            ...(row.hasSplit
+                                              ? [
+                                                  { label: 'Tạo mới', value: `${row.newLeads.toLocaleString()} (${fmtPct(row.newLeads, row.totalLeads)}%)` },
+                                                  { label: 'Contact lại', value: `${row.recontactLeads.toLocaleString()} (${fmtPct(row.recontactLeads, row.totalLeads)}%)` },
+                                                ]
+                                              : []),
+                                            ...(row.hasPhones
+                                              ? [
+                                                  { label: 'SĐT thu được', value: `${row.phones.toLocaleString()} (${phoneRate.toFixed(1)}%)`, color: NEW_PHONE_COLOR },
+                                                ]
+                                              : []),
+                                          ],
+                                        })
+                                      }
+                                      onMouseMove={moveTooltip}
+                                      onMouseLeave={hideTooltip}
+                                      className="hover:bg-slate-50 transition-colors"
+                                    >
+                                      <td className="pl-7 pr-3.5 py-2 whitespace-nowrap">
+                                        <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium">
+                                          <span
+                                            className="w-2 h-2 rounded-full shrink-0"
+                                            style={{ backgroundColor: getTagColor(row.bucket) }}
+                                            aria-hidden="true"
+                                          />
+                                          {row.bucket}
+                                        </span>
+                                      </td>
+                                      <td className="px-3.5 py-2 font-medium text-navy whitespace-nowrap">
+                                        {row.tag}
+                                      </td>
+                                      <td className="px-3.5 py-2 text-right font-semibold text-navy tabular-nums whitespace-nowrap">
+                                        {row.totalLeads.toLocaleString()}
+                                      </td>
+                                      <td className="px-3.5 py-2 text-right text-slate-500 tabular-nums whitespace-nowrap">
+                                        {row.hasSplit ? (
+                                          <>
+                                            <span className="text-navy font-medium">{row.newLeads.toLocaleString()}</span>
+                                            {' / '}
+                                            <span>{row.recontactLeads.toLocaleString()}</span>
+                                          </>
+                                        ) : (
+                                          '—'
+                                        )}
+                                      </td>
+                                      <td className="px-3.5 py-2 text-right tabular-nums whitespace-nowrap">
+                                        {row.hasPhones ? (
+                                          <span className="inline-flex items-center gap-1">
+                                            <span className="font-semibold text-navy">{row.phones.toLocaleString()}</span>
+                                            <span className="text-slate-400">({phoneRate.toFixed(1)}%)</span>
+                                          </span>
+                                        ) : (
+                                          '—'
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                            </React.Fragment>
+                          );
+                        })
+                      )
+                    ) : tagDictionaryRows.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="py-10 text-center text-slate-400 text-xs">
                           Không tìm thấy tag phù hợp với bộ lọc hiện tại.
