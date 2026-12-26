@@ -267,6 +267,19 @@ export interface PreviousSummaryData {
   recontact_phone_leads: number;
 }
 
+export interface PageMetricItem {
+  page_id: string;
+  total_leads: number;
+  new_leads: number;
+  recontact_leads: number;
+  phone_leads: number;
+  new_phone_leads: number;
+  recontact_phone_leads: number;
+  phone_rate: number;
+  tag_stats: Record<string, number>;
+  tag_breakdown?: Record<string, Record<string, number>>;
+}
+
 export interface SummaryData {
   new_leads: number;
   recontact_leads: number;
@@ -290,6 +303,7 @@ export interface SummaryData {
   phone_tag_breakdown?: Record<string, Record<string, number>>;
   new_phone_tag_breakdown?: Record<string, Record<string, number>>;
   recontact_tag_breakdown?: Record<string, Record<string, number>>;
+  page_stats?: PageMetricItem[];
   previous_period?: PreviousSummaryData;
 }
 

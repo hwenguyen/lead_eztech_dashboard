@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import Dict, List, Optional
 from datetime import datetime
 
 class LeadMetricsPrevious(BaseModel):
@@ -11,6 +11,19 @@ class LeadMetricsPrevious(BaseModel):
     phone_leads: int
     new_phone_leads: int = 0
     recontact_phone_leads: int = 0
+
+class PageMetricItem(BaseModel):
+    page_id: str
+    total_leads: int
+    new_leads: int
+    recontact_leads: int
+    phone_leads: int
+    new_phone_leads: int = 0
+    recontact_phone_leads: int = 0
+    phone_rate: float = 0.0
+    tag_stats: Dict[str, int] = {}
+    tag_breakdown: Dict[str, Dict[str, int]] = {}
+
 
 class LeadMetricsSummary(BaseModel):
     new_leads: int
@@ -35,6 +48,7 @@ class LeadMetricsSummary(BaseModel):
     phone_tag_breakdown: Optional[dict] = None
     new_phone_tag_breakdown: Optional[dict] = None
     recontact_tag_breakdown: Optional[dict] = None
+    page_stats: Optional[List[PageMetricItem]] = None
     previous_period: Optional[LeadMetricsPrevious] = None
 
 class LeadResponse(BaseModel):

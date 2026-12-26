@@ -21,6 +21,7 @@ from database.schema import ensure_schema
 from backend.schemas import (
     LeadMetricsPrevious,
     LeadMetricsSummary,
+    PageMetricItem,
     TrendResponse,
     TrendDataPoint,
     LeadListResponse,
@@ -561,6 +562,7 @@ def get_summary(
     phone_tag_breakdown: Dict[str, Counter] = {k: Counter() for k in LEAD_TAG_BUCKETS}
     new_phone_tag_breakdown: Dict[str, Counter] = {k: Counter() for k in LEAD_TAG_BUCKETS}
     recontact_tag_breakdown: Dict[str, Counter] = {k: Counter() for k in LEAD_TAG_BUCKETS}
+    page_buckets: Dict[str, Dict[str, Any]] = {}
 
     # Tập tên nhân viên (cả tên đầy đủ và tên gọi cuối) để ưu tiên tag chủ đề trong nhóm Other
     staff_name_keys: set = set()
@@ -596,14 +598,31 @@ def get_summary(
         match_tag = (not clean_tag) or (_tag_key(chosen_cat) == clean_tag)
 
         if match_date and match_type and match_phone and match_emp and match_tag:
+            pg = lead.page_id or "Không rõ"
+            bucket = page_buckets.get(pg)
+            if bucket is None:
+                bucket = page_buckets[pg] = {
+                    "new_leads": 0,
+                    "recontact_leads": 0,
+                    "new_phone_leads": 0,
+                    "recontact_phone_leads": 0,
+                    "tag_stats": Counter(tag_seed),
+                    "tag_breakdown": {k: Counter() for k in LEAD_TAG_BUCKETS},
+                }
             if lead.is_new:
                 new_leads += 1
+                bucket["new_leads"] += 1
                 if lead.has_phone:
                     new_phone_leads += 1
+                    bucket["new_phone_leads"] += 1
             else:
                 recontact_leads += 1
+                bucket["recontact_leads"] += 1
                 if lead.has_phone:
                     recontact_phone_leads += 1
+                    bucket["recontact_phone_leads"] += 1
+            bucket["tag_stats"][chosen_cat] += 1
+            bucket["tag_breakdown"].setdefault(chosen_cat, Counter())[rep_tag] += 1
 
         if match_date and match_phone and match_emp and match_tag:
             if lead.is_new:
@@ -643,6 +662,25 @@ def get_summary(
         clean_tag,
     )
 
+    page_stats = sorted(
+        [
+            PageMetricItem(
+                page_id=pg,
+                total_leads=b["new_leads"] + b["recontact_leads"],
+                new_leads=b["new_leads"],
+                recontact_leads=b["recontact_leads"],
+                phone_leads=b["new_phone_leads"] + b["recontact_phone_leads"],
+                new_phone_leads=b["new_phone_leads"],
+                recontact_phone_leads=b["recontact_phone_leads"],
+                phone_rate=round((b["new_phone_leads"] / b["new_leads"] * 100.0), 1) if b["new_leads"] > 0 else 0.0,
+                tag_stats=dict(b["tag_stats"]),
+                tag_breakdown={k: dict(c.most_common(10)) for k, c in b["tag_breakdown"].items() if c},
+            )
+            for pg, b in page_buckets.items()
+        ],
+        key=lambda item: (-item.total_leads, -item.phone_leads, item.page_id),
+    )
+
     return LeadMetricsSummary(
         new_leads=new_leads,
         recontact_leads=recontact_leads,
@@ -666,6 +704,7 @@ def get_summary(
         phone_tag_breakdown=_serialize_breakdown(phone_tag_breakdown),
         new_phone_tag_breakdown=_serialize_breakdown(new_phone_tag_breakdown),
         recontact_tag_breakdown=_serialize_breakdown(recontact_tag_breakdown),
+        page_stats=page_stats,
         previous_period=previous_period,
     )
 

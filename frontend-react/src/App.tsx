@@ -13,6 +13,7 @@ import { TrendChart } from './components/TrendChart';
 import { LeadTable } from './components/LeadTable';
 import { RatioChart } from './components/RatioChart';
 import { StatsPieChart } from './components/StatsPieChart';
+import { PageBreakdownSection } from './components/PageBreakdownSection';
 import { ThemeToggle } from './components/ThemeToggle';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ErrorBanner } from './components/ErrorBanner';
@@ -1649,6 +1650,30 @@ function App() {
                             breakdownMap={sanitizeTagBreakdown(summary?.tag_breakdown)}
                           />
                         </div>
+
+                        {/* All-Pages Breakdown Chart & Interactive List */}
+                        <PageBreakdownSection
+                          pages={summary?.page_stats}
+                          selectedPageId={pageId}
+                          onSelectPage={(clickedPage) => {
+                            if (!clickedPage || pageId === clickedPage) {
+                              setPageId('');
+                            } else {
+                              setPageId(clickedPage);
+                            }
+                          }}
+                          selectedTagCategory={selectedTagCategory}
+                          onSelectTagCategory={(tag) => {
+                            if (!tag || (selectedTagCategory === tag && !onlyPhone)) {
+                              setSelectedTagCategory(null);
+                            } else {
+                              setSelectedTagCategory(tag);
+                              setOnlyPhone(false);
+                            }
+                          }}
+                          colorMap={TAG_PIE_COLOR_MAP}
+                          sanitizeBreakdown={sanitizeTagBreakdown}
+                        />
 
                         {/* AI Đánh giá Hiệu suất & Insight hằng ngày */}
                         <Suspense fallback={null}>

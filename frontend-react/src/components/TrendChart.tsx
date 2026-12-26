@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useId, useState } from 'react';
 import {
   AreaChart, Area, BarChart, Bar, Cell, ReferenceLine,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
@@ -58,6 +58,7 @@ const CustomTooltip = ({ active, payload, label, selectedDate, clickable }: any)
   const phoneLeads = Number(row.phone_leads || 0);
   const totalDay = newLeads + recontactLeads;
   const pctOfDay = (val: number) => (totalDay > 0 ? ((val / totalDay) * 100).toFixed(1) : '0.0');
+  const phonePerNew = newLeads > 0 ? ((phoneLeads / newLeads) * 100).toFixed(1) : '0.0';
   const isSelected = Boolean(selectedDate && label === selectedDate);
 
   return (
@@ -113,6 +114,10 @@ const CustomTooltip = ({ active, payload, label, selectedDate, clickable }: any)
             <span className="text-slate-400 font-normal ml-1">({pctOfDay(phoneLeads)}%)</span>
           </span>
         </div>
+        <div className="flex items-center justify-between gap-4 pt-1 border-t border-slate-100/70">
+          <span className="text-slate-500">Tỉ lệ SĐT / Mới</span>
+          <span className="font-mono font-bold text-gold-dark tabular-nums">{phonePerNew}%</span>
+        </div>
       </div>
 
       {clickable && (
@@ -124,11 +129,32 @@ const CustomTooltip = ({ active, payload, label, selectedDate, clickable }: any)
   );
 };
 
+const AREA_SERIES = [
+  { key: 'new_leads', label: 'Lead Mới', color: '#1E5BD6' },
+  { key: 'recontact_leads', label: 'Contact Lại', color: 'var(--ez-chart-navy)' },
+  { key: 'phone_leads', label: 'SĐT thu được', color: '#F5B400' },
+] as const;
+
 export const TrendChart = React.memo(function TrendChart({ data, selectedDate, onSelectDate }: TrendChartProps) {
   const uid = useId().replace(/:/g, '');
   const gradNew = `colorNew-${uid}`;
   const gradContact = `colorContact-${uid}`;
   const gradPhone = `colorPhone-${uid}`;
+  const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
+  const [barMode, setBarMode] = useState<'grouped' | 'stacked'>('grouped');
+
+  const toggleSeries = (key: string) => {
+    setHiddenSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        if (AREA_SERIES.length - prev.size <= 1) return prev;
+        next.add(key);
+      }
+      return next;
+    });
+  };
 
   const handleChartClick = (state: any) => {
     if (!onSelectDate) return;
@@ -158,19 +184,30 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
               </button>
             )}
           </div>
-          <div className="flex items-center gap-3.5 text-[11px] font-medium text-slate-500">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-eztech inline-block" />
-              Lead Mới
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: 'var(--ez-chart-navy)' }} />
-              Contact Lại
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-gold inline-block" />
-              SĐT thu được
-            </span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+            {AREA_SERIES.map((s) => {
+              const isHidden = hiddenSeries.has(s.key);
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  aria-pressed={!isHidden}
+                  onClick={() => toggleSeries(s.key)}
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border transition-all cursor-pointer active:scale-[0.97] ${
+                    isHidden
+                      ? 'bg-slate-50 text-slate-400 border-slate-200/70 line-through opacity-70'
+                      : 'bg-white text-slate-600 border-slate-200 hover:border-eztech-border hover:text-navy'
+                  }`}
+                  title={isHidden ? `Hiện ${s.label}` : `Ẩn ${s.label}`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full inline-block shrink-0"
+                    style={{ backgroundColor: s.color, opacity: isHidden ? 0.35 : 1 }}
+                  />
+                  {s.label}
+                </button>
+              );
+            })}
           </div>
         </div>
         {data.length > 0 ? (
@@ -183,16 +220,16 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
             >
               <defs>
                 <linearGradient id={gradNew} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#1E5BD6" stopOpacity={0.16} />
-                  <stop offset="95%" stopColor="#1E5BD6" stopOpacity={0} />
+                  <stop offset="5%" stopColor="#1E5BD6" stopOpacity={0.22} />
+                  <stop offset="95%" stopColor="#1E5BD6" stopOpacity={0.02} />
                 </linearGradient>
                 <linearGradient id={gradContact} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="var(--ez-chart-navy)" stopOpacity={0.14} />
-                  <stop offset="95%" stopColor="var(--ez-chart-navy)" stopOpacity={0} />
+                  <stop offset="5%" stopColor="var(--ez-chart-navy)" stopOpacity={0.22} />
+                  <stop offset="95%" stopColor="var(--ez-chart-navy)" stopOpacity={0.02} />
                 </linearGradient>
                 <linearGradient id={gradPhone} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#F5B400" stopOpacity={0.18} />
-                  <stop offset="95%" stopColor="#F5B400" stopOpacity={0} />
+                  <stop offset="5%" stopColor="#F5B400" stopOpacity={0.22} />
+                  <stop offset="95%" stopColor="#F5B400" stopOpacity={0.02} />
                 </linearGradient>
               </defs>
               <XAxis dataKey="date" tickFormatter={formatAxisDate} stroke="var(--ez-chart-axis)" fontSize={11} tickLine={false} axisLine={false} />
@@ -202,42 +239,51 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                 <ReferenceLine x={selectedDate} stroke="#1E5BD6" strokeDasharray="3 3" strokeWidth={1.5} />
               )}
               <Tooltip content={<CustomTooltip selectedDate={selectedDate} clickable={!!onSelectDate} />} />
-              <Area
-                type="monotone"
-                name="Lead Mới"
-                dataKey="new_leads"
-                stroke="#1E5BD6"
-                strokeWidth={2}
-                fillOpacity={1}
-                fill={`url(#${gradNew})`}
-                dot={renderSeriesDot('#1E5BD6', selectedDate, data.length)}
-                activeDot={{ r: 5, strokeWidth: 2, cursor: 'pointer' }}
-                animationDuration={250}
-              />
-              <Area
-                type="monotone"
-                name="Lead Contact Lại"
-                dataKey="recontact_leads"
-                stroke="var(--ez-chart-navy)"
-                strokeWidth={1.75}
-                fillOpacity={1}
-                fill={`url(#${gradContact})`}
-                dot={renderSeriesDot('var(--ez-chart-navy)', selectedDate, data.length)}
-                activeDot={{ r: 5, strokeWidth: 2, cursor: 'pointer' }}
-                animationDuration={250}
-              />
-              <Area
-                type="monotone"
-                name="SĐT thu được"
-                dataKey="phone_leads"
-                stroke="#F5B400"
-                strokeWidth={2}
-                fillOpacity={1}
-                fill={`url(#${gradPhone})`}
-                dot={renderSeriesDot('#F5B400', selectedDate, data.length)}
-                activeDot={{ r: 5, strokeWidth: 2, cursor: 'pointer' }}
-                animationDuration={250}
-              />
+              {!hiddenSeries.has('new_leads') && (
+                <Area
+                  type="monotone"
+                  name="Lead Mới"
+                  dataKey="new_leads"
+                  stroke="#1E5BD6"
+                  strokeWidth={2}
+                  fillOpacity={1}
+                  fill={`url(#${gradNew})`}
+                  dot={renderSeriesDot('#1E5BD6', selectedDate, data.length)}
+                  activeDot={{ r: 6, strokeWidth: 2.5, stroke: 'var(--ez-card)', cursor: 'pointer' }}
+                  animationDuration={450}
+                  animationEasing="ease-out"
+                />
+              )}
+              {!hiddenSeries.has('recontact_leads') && (
+                <Area
+                  type="monotone"
+                  name="Lead Contact Lại"
+                  dataKey="recontact_leads"
+                  stroke="var(--ez-chart-navy)"
+                  strokeWidth={1.75}
+                  fillOpacity={1}
+                  fill={`url(#${gradContact})`}
+                  dot={renderSeriesDot('var(--ez-chart-navy)', selectedDate, data.length)}
+                  activeDot={{ r: 6, strokeWidth: 2.5, stroke: 'var(--ez-card)', cursor: 'pointer' }}
+                  animationDuration={450}
+                  animationEasing="ease-out"
+                />
+              )}
+              {!hiddenSeries.has('phone_leads') && (
+                <Area
+                  type="monotone"
+                  name="SĐT thu được"
+                  dataKey="phone_leads"
+                  stroke="#F5B400"
+                  strokeWidth={2}
+                  fillOpacity={1}
+                  fill={`url(#${gradPhone})`}
+                  dot={renderSeriesDot('#F5B400', selectedDate, data.length)}
+                  activeDot={{ r: 6, strokeWidth: 2.5, stroke: 'var(--ez-card)', cursor: 'pointer' }}
+                  animationDuration={450}
+                  animationEasing="ease-out"
+                />
+              )}
             </AreaChart>
           </ResponsiveContainer>
         ) : (
@@ -251,15 +297,29 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
       <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-card h-full flex flex-col justify-between">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
           <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-navy">So sánh theo ngày</h3>
-          <div className="flex items-center gap-2.5 text-[10px] font-medium text-slate-500">
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-eztech inline-block" />
-              Mới
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: 'var(--ez-chart-navy)' }} />
-              Lại
-            </span>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center bg-slate-100 border border-slate-200/80 rounded-lg p-0.5 text-[10px] font-semibold">
+              <button
+                type="button"
+                aria-pressed={barMode === 'grouped'}
+                onClick={() => setBarMode('grouped')}
+                className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                  barMode === 'grouped' ? 'bg-white text-navy shadow-sm' : 'text-slate-500 hover:text-navy'
+                }`}
+              >
+                Nhóm
+              </button>
+              <button
+                type="button"
+                aria-pressed={barMode === 'stacked'}
+                onClick={() => setBarMode('stacked')}
+                className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                  barMode === 'stacked' ? 'bg-white text-navy shadow-sm' : 'text-slate-500 hover:text-navy'
+                }`}
+              >
+                Chồng
+              </button>
+            </div>
           </div>
         </div>
         {data.length > 0 ? (
@@ -267,7 +327,7 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
             <BarChart
               data={data}
               margin={{ top: 5, right: 6, left: -14, bottom: 0 }}
-              barSize={8}
+              barSize={barMode === 'stacked' ? 14 : 8}
               onClick={handleChartClick}
               style={{ cursor: onSelectDate ? 'pointer' : 'default' }}
             >
@@ -278,7 +338,15 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                 content={<CustomTooltip selectedDate={selectedDate} clickable={!!onSelectDate} />}
                 cursor={{ fill: 'var(--ez-brand-tint)', opacity: 0.45 }}
               />
-              <Bar name="Lead Mới" dataKey="new_leads" fill="#1E5BD6" radius={[3, 3, 0, 0]} animationDuration={250}>
+              <Bar
+                name="Lead Mới"
+                dataKey="new_leads"
+                stackId={barMode === 'stacked' ? 'day' : undefined}
+                fill="#1E5BD6"
+                radius={barMode === 'stacked' ? [0, 0, 0, 0] : [3, 3, 0, 0]}
+                animationDuration={450}
+                animationEasing="ease-out"
+              >
                 {data.map((entry) => (
                   <Cell
                     key={`bar-new-${entry.date}`}
@@ -287,7 +355,15 @@ export const TrendChart = React.memo(function TrendChart({ data, selectedDate, o
                   />
                 ))}
               </Bar>
-              <Bar name="Contact Lại" dataKey="recontact_leads" fill="var(--ez-chart-navy)" radius={[3, 3, 0, 0]} animationDuration={250}>
+              <Bar
+                name="Contact Lại"
+                dataKey="recontact_leads"
+                stackId={barMode === 'stacked' ? 'day' : undefined}
+                fill="var(--ez-chart-navy)"
+                radius={[3, 3, 0, 0]}
+                animationDuration={450}
+                animationEasing="ease-out"
+              >
                 {data.map((entry) => (
                   <Cell
                     key={`bar-re-${entry.date}`}

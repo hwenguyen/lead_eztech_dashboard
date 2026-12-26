@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
+import React, { useMemo, useState } from 'react';
+import { PieChart, Pie, Cell, Sector, Tooltip, ResponsiveContainer } from 'recharts';
 
 interface RatioChartProps {
   newLeads: number;
@@ -9,6 +9,33 @@ interface RatioChartProps {
   selectedLeadType?: 'new' | 'recontact' | null;
   onSelectLeadType?: (leadType: 'new' | 'recontact' | null) => void;
 }
+
+const renderActiveRatioShape = (props: any) => {
+  const { cx, cy, innerRadius, outerRadius, startAngle, endAngle, fill } = props;
+  return (
+    <g>
+      <Sector
+        cx={cx}
+        cy={cy}
+        innerRadius={innerRadius}
+        outerRadius={outerRadius + 5}
+        startAngle={startAngle}
+        endAngle={endAngle}
+        fill={fill}
+      />
+      <Sector
+        cx={cx}
+        cy={cy}
+        innerRadius={outerRadius + 8}
+        outerRadius={outerRadius + 10}
+        startAngle={startAngle}
+        endAngle={endAngle}
+        fill={fill}
+        fillOpacity={0.22}
+      />
+    </g>
+  );
+};
 
 const CustomLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent }: {
   cx?: number;
@@ -77,6 +104,7 @@ export const RatioChart = React.memo(function RatioChart({
   selectedLeadType,
   onSelectLeadType,
 }: RatioChartProps) {
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const data = useMemo(
     () =>
       [
@@ -90,6 +118,11 @@ export const RatioChart = React.memo(function RatioChart({
   const newRate = totalLeads > 0 ? ((newLeads / totalLeads) * 100).toFixed(1) : '0.0';
   const recontactRate = totalLeads > 0 ? ((recontactLeads / totalLeads) * 100).toFixed(1) : '0.0';
   const phoneRate = newLeads > 0 ? ((newPhoneLeads / newLeads) * 100).toFixed(1) : '0.0';
+  const selectedIndex = selectedLeadType ? data.findIndex((d) => d.key === selectedLeadType) : -1;
+  const activePieIndex = hoveredIndex !== null ? hoveredIndex : selectedIndex >= 0 ? selectedIndex : undefined;
+  const focusedItem = activePieIndex !== undefined ? data[activePieIndex] : undefined;
+  const newIdx = data.findIndex((d) => d.key === 'new');
+  const recontactIdx = data.findIndex((d) => d.key === 'recontact');
 
   const handleToggleType = (typeKey: 'new' | 'recontact') => {
     if (!onSelectLeadType) return;
@@ -104,59 +137,97 @@ export const RatioChart = React.memo(function RatioChart({
 
       {data.length > 0 ? (
         <>
-          <ResponsiveContainer width="100%" height={132}>
-            <PieChart>
-              <Pie
-                data={data}
-                cx="50%"
-                cy="50%"
-                innerRadius={36}
-                outerRadius={58}
-                paddingAngle={3}
-                dataKey="value"
-                labelLine={false}
-                label={<CustomLabel />}
-                animationDuration={250}
-                onClick={(_, index) => {
-                  const item = data[index];
-                  if (item) handleToggleType(item.key);
-                }}
-              >
-                {data.map((item) => {
-                  const isActive = !selectedLeadType || selectedLeadType === item.key;
-                  return (
-                    <Cell
-                      key={item.key}
-                      fill={item.color}
-                      fillOpacity={isActive ? 1 : 0.25}
-                      stroke={selectedLeadType === item.key ? 'var(--ez-card)' : 'none'}
-                      strokeWidth={selectedLeadType === item.key ? 2 : 0}
-                      style={{ cursor: onSelectLeadType ? 'pointer' : 'default' }}
+          <div className="relative h-[142px] w-full">
+            <ResponsiveContainer width="100%" height={142}>
+              <PieChart>
+                <Pie
+                  data={data}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={38}
+                  outerRadius={58}
+                  paddingAngle={3}
+                  dataKey="value"
+                  labelLine={false}
+                  label={<CustomLabel />}
+                  activeIndex={activePieIndex}
+                  activeShape={renderActiveRatioShape}
+                  animationDuration={450}
+                  animationEasing="ease-out"
+                  onMouseEnter={(_, index) => setHoveredIndex(index)}
+                  onMouseLeave={() => setHoveredIndex(null)}
+                  onClick={(_, index) => {
+                    const item = data[index];
+                    if (item) handleToggleType(item.key);
+                  }}
+                >
+                  {data.map((item, idx) => {
+                    const isActive =
+                      activePieIndex !== undefined
+                        ? activePieIndex === idx
+                        : !selectedLeadType || selectedLeadType === item.key;
+                    return (
+                      <Cell
+                        key={item.key}
+                        fill={item.color}
+                        fillOpacity={isActive ? 1 : 0.28}
+                        stroke={selectedLeadType === item.key ? 'var(--ez-card)' : 'none'}
+                        strokeWidth={selectedLeadType === item.key ? 2 : 0}
+                        style={{
+                          cursor: onSelectLeadType ? 'pointer' : 'default',
+                          transition: 'fill-opacity 180ms ease',
+                        }}
+                      />
+                    );
+                  })}
+                </Pie>
+                <Tooltip
+                  content={
+                    <RatioTooltip
+                      total={sliceTotal}
+                      selectedLeadType={selectedLeadType}
+                      clickable={!!onSelectLeadType}
                     />
-                  );
-                })}
-              </Pie>
-              <Tooltip
-                content={
-                  <RatioTooltip
-                    total={sliceTotal}
-                    selectedLeadType={selectedLeadType}
-                    clickable={!!onSelectLeadType}
-                  />
-                }
-              />
-            </PieChart>
-          </ResponsiveContainer>
+                  }
+                />
+              </PieChart>
+            </ResponsiveContainer>
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-6">
+              {focusedItem ? (
+                <>
+                  <span className="text-[13px] font-bold font-mono text-navy leading-tight tabular-nums">
+                    {sliceTotal > 0 ? `${((focusedItem.value / sliceTotal) * 100).toFixed(0)}%` : '0%'}
+                  </span>
+                  <span className="text-[9px] text-slate-400 leading-tight truncate max-w-[66px] mt-0.5">
+                    {focusedItem.name}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-[13px] font-bold font-mono text-gold-dark leading-tight tabular-nums">
+                    {phoneRate}%
+                  </span>
+                  <span className="text-[9px] text-slate-400 leading-tight mt-0.5">
+                    SĐT/Mới
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
 
           <div className="mt-2 pt-2 border-t border-slate-100 space-y-1">
             <button
               type="button"
               onClick={() => handleToggleType('new')}
+              onMouseEnter={() => { if (newIdx >= 0) setHoveredIndex(newIdx); }}
+              onMouseLeave={() => setHoveredIndex(null)}
               disabled={!onSelectLeadType}
               aria-pressed={onSelectLeadType ? selectedLeadType === 'new' : undefined}
               className={`w-full flex items-center justify-between text-xs rounded-md px-1.5 py-0.5 -mx-1.5 transition-colors ${
                 onSelectLeadType ? 'cursor-pointer hover:bg-slate-50' : ''
-              } ${selectedLeadType === 'new' ? 'bg-eztech-light font-semibold text-eztech' : ''}`}
+              } ${selectedLeadType === 'new' ? 'bg-eztech-light font-semibold text-eztech' : ''} ${
+                hoveredIndex !== null && newIdx !== hoveredIndex ? 'opacity-50' : ''
+              }`}
             >
               <span className="flex items-center gap-2 text-slate-600">
                 <span className="w-2 h-2 rounded-full bg-eztech inline-block" />
@@ -167,11 +238,15 @@ export const RatioChart = React.memo(function RatioChart({
             <button
               type="button"
               onClick={() => handleToggleType('recontact')}
+              onMouseEnter={() => { if (recontactIdx >= 0) setHoveredIndex(recontactIdx); }}
+              onMouseLeave={() => setHoveredIndex(null)}
               disabled={!onSelectLeadType}
               aria-pressed={onSelectLeadType ? selectedLeadType === 'recontact' : undefined}
               className={`w-full flex items-center justify-between text-xs rounded-md px-1.5 py-0.5 -mx-1.5 transition-colors ${
                 onSelectLeadType ? 'cursor-pointer hover:bg-slate-50' : ''
-              } ${selectedLeadType === 'recontact' ? 'bg-eztech-light font-semibold text-eztech' : ''}`}
+              } ${selectedLeadType === 'recontact' ? 'bg-eztech-light font-semibold text-eztech' : ''} ${
+                hoveredIndex !== null && recontactIdx !== hoveredIndex ? 'opacity-50' : ''
+              }`}
             >
               <span className="flex items-center gap-2 text-slate-600">
                 <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: 'var(--ez-chart-navy)' }} />
