@@ -608,19 +608,37 @@ def get_summary(
                     "recontact_phone_leads": 0,
                     "tag_stats": Counter(tag_seed),
                     "tag_breakdown": {k: Counter() for k in LEAD_TAG_BUCKETS},
+                    "new_tag_stats": Counter(tag_seed),
+                    "recontact_tag_stats": Counter(tag_seed),
+                    "phone_tag_stats": Counter(tag_seed),
+                    "new_phone_tag_stats": Counter(tag_seed),
+                    "recontact_phone_tag_stats": Counter(tag_seed),
+                    "new_tag_breakdown": {k: Counter() for k in LEAD_TAG_BUCKETS},
+                    "recontact_tag_breakdown": {k: Counter() for k in LEAD_TAG_BUCKETS},
+                    "phone_tag_breakdown": {k: Counter() for k in LEAD_TAG_BUCKETS},
                 }
             if lead.is_new:
                 new_leads += 1
                 bucket["new_leads"] += 1
+                bucket["new_tag_stats"][chosen_cat] += 1
+                bucket["new_tag_breakdown"].setdefault(chosen_cat, Counter())[rep_tag] += 1
                 if lead.has_phone:
                     new_phone_leads += 1
                     bucket["new_phone_leads"] += 1
+                    bucket["phone_tag_stats"][chosen_cat] += 1
+                    bucket["new_phone_tag_stats"][chosen_cat] += 1
+                    bucket["phone_tag_breakdown"].setdefault(chosen_cat, Counter())[rep_tag] += 1
             else:
                 recontact_leads += 1
                 bucket["recontact_leads"] += 1
+                bucket["recontact_tag_stats"][chosen_cat] += 1
+                bucket["recontact_tag_breakdown"].setdefault(chosen_cat, Counter())[rep_tag] += 1
                 if lead.has_phone:
                     recontact_phone_leads += 1
                     bucket["recontact_phone_leads"] += 1
+                    bucket["phone_tag_stats"][chosen_cat] += 1
+                    bucket["recontact_phone_tag_stats"][chosen_cat] += 1
+                    bucket["phone_tag_breakdown"].setdefault(chosen_cat, Counter())[rep_tag] += 1
             bucket["tag_stats"][chosen_cat] += 1
             bucket["tag_breakdown"].setdefault(chosen_cat, Counter())[rep_tag] += 1
 
@@ -674,7 +692,15 @@ def get_summary(
                 recontact_phone_leads=b["recontact_phone_leads"],
                 phone_rate=round((b["new_phone_leads"] / b["new_leads"] * 100.0), 1) if b["new_leads"] > 0 else 0.0,
                 tag_stats=dict(b["tag_stats"]),
-                tag_breakdown={k: dict(c.most_common(10)) for k, c in b["tag_breakdown"].items() if c},
+                tag_breakdown={k: dict(c.most_common(15)) for k, c in b["tag_breakdown"].items() if c},
+                new_tag_stats=dict(b["new_tag_stats"]),
+                recontact_tag_stats=dict(b["recontact_tag_stats"]),
+                phone_tag_stats=dict(b["phone_tag_stats"]),
+                new_phone_tag_stats=dict(b["new_phone_tag_stats"]),
+                recontact_phone_tag_stats=dict(b["recontact_phone_tag_stats"]),
+                new_tag_breakdown={k: dict(c.most_common(15)) for k, c in b["new_tag_breakdown"].items() if c},
+                recontact_tag_breakdown={k: dict(c.most_common(15)) for k, c in b["recontact_tag_breakdown"].items() if c},
+                phone_tag_breakdown={k: dict(c.most_common(15)) for k, c in b["phone_tag_breakdown"].items() if c},
             )
             for pg, b in page_buckets.items()
         ],

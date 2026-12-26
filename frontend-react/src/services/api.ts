@@ -278,6 +278,14 @@ export interface PageMetricItem {
   phone_rate: number;
   tag_stats: Record<string, number>;
   tag_breakdown?: Record<string, Record<string, number>>;
+  new_tag_stats?: Record<string, number>;
+  recontact_tag_stats?: Record<string, number>;
+  phone_tag_stats?: Record<string, number>;
+  new_phone_tag_stats?: Record<string, number>;
+  recontact_phone_tag_stats?: Record<string, number>;
+  new_tag_breakdown?: Record<string, Record<string, number>>;
+  recontact_tag_breakdown?: Record<string, Record<string, number>>;
+  phone_tag_breakdown?: Record<string, Record<string, number>>;
 }
 
 export interface SummaryData {

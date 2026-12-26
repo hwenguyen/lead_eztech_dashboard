@@ -1,26 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import {
-  BarChart,
-  Bar,
-  Cell,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-} from 'recharts';
-import {
-  BarChart3,
-  Layers,
-  Check,
+  Users,
+  PhoneCall,
+  Tags,
+  Search,
   X,
   ChevronDown,
-  ChevronRight,
 } from 'lucide-react';
 import type { PageMetricItem } from '../services/api';
 
-type ChartMode = 'leads' | 'tags';
-type SortKey = 'total' | 'new' | 'phone' | 'rate' | 'tag_dt' | 'tag_lo' | 'tag_b2c';
+type MainTab = 'leads' | 'phones' | 'tags';
+type LeadBarMode = 'type' | 'tag';
+type LeadSortKey = 'total' | 'new' | 'recontact';
+type PhoneSegment = 'all' | 'new' | 'recontact';
+type PhoneSortKey = 'phones' | 'rate';
+type TagSortKey = 'leads' | 'phones' | 'rate';
 
 interface PageBreakdownSectionProps {
   pages?: PageMetricItem[];
@@ -35,139 +29,49 @@ interface PageBreakdownSectionProps {
 }
 
 const TAG_BUCKETS = ['Đào tạo', 'Lead Other', 'B2C', 'Other'] as const;
+type TagBucket = (typeof TAG_BUCKETS)[number];
 
-const BUCKET_TO_SERIES_KEY: Record<(typeof TAG_BUCKETS)[number], string> = {
-  'Đào tạo': 'tag_dt',
-  'Lead Other': 'tag_lo',
-  B2C: 'tag_b2c',
-  Other: 'tag_other',
+const TAB_ITEMS: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'leads', label: 'Lead', icon: Users },
+  { id: 'phones', label: 'SĐT', icon: PhoneCall },
+  { id: 'tags', label: 'Bảng loại Tag', icon: Tags },
+];
+
+const NEW_LEAD_COLOR = '#1E5BD6';
+const RECONTACT_COLOR = 'var(--ez-chart-navy)';
+const NEW_PHONE_COLOR = '#F5B400';
+
+const DEFAULT_TAG_COLORS: Record<TagBucket, string> = {
+  'Đào tạo': 'var(--ez-chart-navy)',
+  'Lead Other': '#1E5BD6',
+  B2C: '#10B981',
+  Other: '#F5B400',
 };
 
-const SERIES_META = {
-  leads: [
-    { key: 'new_leads', label: 'Lead Mới', color: '#1E5BD6', stackId: 'leads' },
-    { key: 'recontact_leads', label: 'Contact Lại', color: 'var(--ez-chart-navy)', stackId: 'leads' },
-    { key: 'phone_leads', label: 'SĐT thu được', color: '#F5B400', stackId: undefined },
-  ],
-  tags: [
-    { key: 'tag_dt', label: 'Đào tạo', color: 'var(--ez-chart-navy)', stackId: 'tags' },
-    { key: 'tag_lo', label: 'Lead Other', color: '#1E5BD6', stackId: 'tags' },
-    { key: 'tag_b2c', label: 'B2C', color: '#10B981', stackId: 'tags' },
-    { key: 'tag_other', label: 'Other', color: '#F5B400', stackId: 'tags' },
-  ],
-} as const;
+const fmtPct = (part: number, total: number) =>
+  total > 0 ? ((part / total) * 100).toFixed(1) : '0.0';
 
-const ALL_LEAD_KEYS = SERIES_META.leads.map((s) => s.key);
-const ALL_TAG_KEYS = SERIES_META.tags.map((s) => s.key);
+const hasAnyStats = (stats?: Record<string, number>) =>
+  Boolean(stats && Object.values(stats).some((v) => v > 0));
 
-interface EnrichedPageRow extends PageMetricItem {
-  shortName: string;
-  tag_dt: number;
-  tag_lo: number;
-  tag_b2c: number;
-  tag_other: number;
+const getRateBadgeClass = (rate: number) => {
+  if (rate >= 35) return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  if (rate >= 20) return 'bg-gold-light text-gold-dark border-gold-border';
+  return 'bg-slate-100 text-slate-600 border-slate-200';
+};
+
+interface AggregatedTagRow {
+  key: string;
+  bucket: TagBucket;
+  tag: string;
+  totalLeads: number;
+  newLeads: number;
+  recontactLeads: number;
+  phones: number;
+  hasSplit: boolean;
+  hasPhones: boolean;
+  pages: Array<{ pageId: string; leads: number }>;
 }
-
-const truncateLabel = (name: string, maxLen = 28) =>
-  name.length > maxLen ? `${name.slice(0, maxLen - 1)}…` : name;
-
-const PageChartTooltip = ({ active, payload, selectedPageSet }: any) => {
-  if (!active || !payload || !payload.length) return null;
-  const row: EnrichedPageRow = payload[0]?.payload;
-  if (!row) return null;
-  const isSelected = selectedPageSet?.has(row.page_id);
-
-  return (
-    <div
-      className="backdrop-blur-md border rounded-xl shadow-card-hover p-3 text-xs min-w-[230px] max-w-[290px]"
-      style={{
-        backgroundColor: 'var(--ez-tooltip-bg)',
-        borderColor: 'var(--ez-tooltip-border)',
-        color: 'var(--ez-text)',
-      }}
-    >
-      <div className="flex items-center justify-between gap-2 mb-2 pb-1.5 border-b border-slate-200/70">
-        <span className="font-semibold text-navy truncate">{row.page_id}</span>
-        {isSelected && (
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-eztech-light text-eztech border border-eztech-border shrink-0">
-            Đang lọc
-          </span>
-        )}
-      </div>
-
-      <div className="space-y-1">
-        <div className="flex items-center justify-between gap-4 pb-1 border-b border-slate-100/70">
-          <span className="font-semibold text-navy">Tổng Lead</span>
-          <span className="font-mono font-bold text-navy tabular-nums">{row.total_leads.toLocaleString()}</span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <span className="flex items-center gap-1.5 text-slate-500">
-            <span className="w-2 h-2 rounded-full bg-eztech shrink-0" />
-            Lead Mới
-          </span>
-          <span className="font-mono font-semibold text-navy tabular-nums">{row.new_leads.toLocaleString()}</span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <span className="flex items-center gap-1.5 text-slate-500">
-            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--ez-chart-navy)' }} />
-            Contact Lại
-          </span>
-          <span className="font-mono font-semibold text-navy tabular-nums">{row.recontact_leads.toLocaleString()}</span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <span className="flex items-center gap-1.5 text-slate-500">
-            <span className="w-2 h-2 rounded-full bg-gold shrink-0" />
-            SĐT (SĐT/Mới)
-          </span>
-          <span className="font-mono font-semibold text-gold-dark tabular-nums">
-            {row.phone_leads.toLocaleString()}
-            <span className="text-slate-400 font-normal ml-1">({row.phone_rate.toFixed(1)}%)</span>
-          </span>
-        </div>
-      </div>
-
-      <div className="mt-2 pt-2 border-t border-slate-100/70">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-          Phân loại Tag
-        </div>
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
-          <span className="flex items-center justify-between gap-1 text-slate-600">
-            <span className="flex items-center gap-1 truncate">
-              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--ez-chart-navy)' }} />
-              Đào tạo
-            </span>
-            <span className="font-mono font-semibold text-navy tabular-nums">{row.tag_dt.toLocaleString()}</span>
-          </span>
-          <span className="flex items-center justify-between gap-1 text-slate-600">
-            <span className="flex items-center gap-1 truncate">
-              <span className="w-1.5 h-1.5 rounded-full bg-eztech shrink-0" />
-              Lead Other
-            </span>
-            <span className="font-mono font-semibold text-navy tabular-nums">{row.tag_lo.toLocaleString()}</span>
-          </span>
-          <span className="flex items-center justify-between gap-1 text-slate-600">
-            <span className="flex items-center gap-1 truncate">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-              B2C
-            </span>
-            <span className="font-mono font-semibold text-navy tabular-nums">{row.tag_b2c.toLocaleString()}</span>
-          </span>
-          <span className="flex items-center justify-between gap-1 text-slate-600">
-            <span className="flex items-center gap-1 truncate">
-              <span className="w-1.5 h-1.5 rounded-full bg-gold shrink-0" />
-              Other
-            </span>
-            <span className="font-mono font-semibold text-navy tabular-nums">{row.tag_other.toLocaleString()}</span>
-          </span>
-        </div>
-      </div>
-
-      <div className="mt-2 pt-1.5 border-t border-slate-100/70 text-[10px] text-slate-400">
-        {isSelected ? 'Nhấn lại để bỏ lọc page này' : 'Nhấn để lọc toàn trang theo page này'}
-      </div>
-    </div>
-  );
-};
 
 export const PageBreakdownSection = React.memo(function PageBreakdownSection({
   pages,
@@ -178,13 +82,23 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
   colorMap,
   sanitizeBreakdown,
 }: PageBreakdownSectionProps) {
-  const [mode, setMode] = useState<ChartMode>('leads');
-  const [sortBy, setSortBy] = useState<SortKey>('total');
-  const [showAllBars, setShowAllBars] = useState(false);
-  const [hoveredPage, setHoveredPage] = useState<string | null>(null);
-  const [expandedPages, setExpandedPages] = useState<Set<string>>(() => new Set());
-  const [selectedLeadSeries, setSelectedLeadSeries] = useState<Set<string>>(() => new Set(ALL_LEAD_KEYS));
-  const [selectedTagSeries, setSelectedTagSeries] = useState<Set<string>>(() => new Set(ALL_TAG_KEYS));
+  const baseId = useId();
+  const tabRefs = useRef<Partial<Record<MainTab, HTMLButtonElement | null>>>({});
+
+  const [activeTab, setActiveTab] = useState<MainTab>('leads');
+  const [leadBarMode, setLeadBarMode] = useState<LeadBarMode>('type');
+  const [leadSort, setLeadSort] = useState<LeadSortKey>('total');
+  const [showAllLeadPages, setShowAllLeadPages] = useState(false);
+
+  const [phoneSegment, setPhoneSegment] = useState<PhoneSegment>('all');
+  const [phoneSort, setPhoneSort] = useState<PhoneSortKey>('phones');
+  const [showAllPhonePages, setShowAllPhonePages] = useState(false);
+
+  const [tagSearch, setTagSearch] = useState('');
+  const [tagGroupFilter, setTagGroupFilter] = useState<'all' | TagBucket>('all');
+  const [tagSort, setTagSort] = useState<TagSortKey>('leads');
+
+  const safePages = useMemo(() => pages ?? [], [pages]);
 
   const selectedPageSet = useMemo(() => {
     const tokens = selectedPageId
@@ -193,600 +107,998 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
     return new Set(tokens);
   }, [selectedPageId]);
 
-  const enrichedPages = useMemo<EnrichedPageRow[]>(() => {
-    if (!pages || pages.length === 0) return [];
-    return pages.map((pg) => ({
-      ...pg,
-      shortName: truncateLabel(pg.page_id, 28),
-      tag_dt: pg.tag_stats?.['Đào tạo'] || 0,
-      tag_lo: pg.tag_stats?.['Lead Other'] || 0,
-      tag_b2c: pg.tag_stats?.['B2C'] || 0,
-      tag_other: pg.tag_stats?.['Other'] || 0,
-    }));
-  }, [pages]);
+  const getTagColor = (bucket: TagBucket) => colorMap[bucket] || DEFAULT_TAG_COLORS[bucket];
 
-  const sortedPages = useMemo(() => {
-    const list = [...enrichedPages];
-    list.sort((a, b) => {
-      switch (sortBy) {
-        case 'new':
-          return b.new_leads - a.new_leads || b.total_leads - a.total_leads;
-        case 'phone':
-          return b.phone_leads - a.phone_leads || b.total_leads - a.total_leads;
-        case 'rate':
-          return b.phone_rate - a.phone_rate || b.new_phone_leads - a.new_phone_leads;
-        case 'tag_dt':
-          return b.tag_dt - a.tag_dt || b.total_leads - a.total_leads;
-        case 'tag_lo':
-          return b.tag_lo - a.tag_lo || b.total_leads - a.total_leads;
-        case 'tag_b2c':
-          return b.tag_b2c - a.tag_b2c || b.total_leads - a.total_leads;
-        case 'total':
-        default:
-          return b.total_leads - a.total_leads || b.phone_leads - a.phone_leads;
+  // Aggregate per-bucket totals across all visible pages
+  const bucketTotals = useMemo(() => {
+    const totals: Record<
+      TagBucket,
+      {
+        totalLeads: number;
+        newLeads: number;
+        recontactLeads: number;
+        phones: number;
+        newPhones: number;
+        recontactPhones: number;
       }
+    > = {
+      'Đào tạo': { totalLeads: 0, newLeads: 0, recontactLeads: 0, phones: 0, newPhones: 0, recontactPhones: 0 },
+      'Lead Other': { totalLeads: 0, newLeads: 0, recontactLeads: 0, phones: 0, newPhones: 0, recontactPhones: 0 },
+      B2C: { totalLeads: 0, newLeads: 0, recontactLeads: 0, phones: 0, newPhones: 0, recontactPhones: 0 },
+      Other: { totalLeads: 0, newLeads: 0, recontactLeads: 0, phones: 0, newPhones: 0, recontactPhones: 0 },
+    };
+
+    let hasLeadSplit = false;
+    let hasPhoneBucketStats = false;
+
+    for (const pg of safePages) {
+      if (hasAnyStats(pg.new_tag_stats) || hasAnyStats(pg.recontact_tag_stats)) {
+        hasLeadSplit = true;
+      }
+      if (
+        hasAnyStats(pg.phone_tag_stats) ||
+        hasAnyStats(pg.new_phone_tag_stats) ||
+        hasAnyStats(pg.recontact_phone_tag_stats)
+      ) {
+        hasPhoneBucketStats = true;
+      }
+      for (const b of TAG_BUCKETS) {
+        totals[b].totalLeads += pg.tag_stats?.[b] || 0;
+        totals[b].newLeads += pg.new_tag_stats?.[b] || 0;
+        totals[b].recontactLeads += pg.recontact_tag_stats?.[b] || 0;
+        totals[b].phones += pg.phone_tag_stats?.[b] || 0;
+        totals[b].newPhones += pg.new_phone_tag_stats?.[b] || 0;
+        totals[b].recontactPhones += pg.recontact_phone_tag_stats?.[b] || 0;
+      }
+    }
+
+    const totalLeadsAll = TAG_BUCKETS.reduce((s, b) => s + totals[b].totalLeads, 0);
+    const totalPhonesAll = TAG_BUCKETS.reduce((s, b) => s + totals[b].phones, 0);
+    const totalNewPhonesAll = TAG_BUCKETS.reduce((s, b) => s + totals[b].newPhones, 0);
+    const totalRecontactPhonesAll = TAG_BUCKETS.reduce((s, b) => s + totals[b].recontactPhones, 0);
+
+    return {
+      byBucket: totals,
+      hasLeadSplit,
+      hasPhoneBucketStats,
+      totalLeadsAll,
+      totalPhonesAll,
+      totalNewPhonesAll,
+      totalRecontactPhonesAll,
+    };
+  }, [safePages]);
+
+  // Tab 1: Sorted pages for Lead tab
+  const sortedLeadPages = useMemo(() => {
+    const list = [...safePages];
+    list.sort((a, b) => {
+      if (leadSort === 'new') return b.new_leads - a.new_leads || b.total_leads - a.total_leads;
+      if (leadSort === 'recontact') return b.recontact_leads - a.recontact_leads || b.total_leads - a.total_leads;
+      return b.total_leads - a.total_leads || b.new_leads - a.new_leads;
     });
     return list;
-  }, [enrichedPages, sortBy]);
+  }, [safePages, leadSort]);
 
-  const activeSeriesList = SERIES_META[mode];
-  const checkedSet = mode === 'leads' ? selectedLeadSeries : selectedTagSeries;
-  const allChecked = checkedSet.size === activeSeriesList.length;
-
-  const getDisplayMetricValue = useMemo(() => {
-    return (pg: EnrichedPageRow) => {
-      if (mode === 'tags') {
-        let sum = 0;
-        if (selectedTagSeries.has('tag_dt')) sum += pg.tag_dt;
-        if (selectedTagSeries.has('tag_lo')) sum += pg.tag_lo;
-        if (selectedTagSeries.has('tag_b2c')) sum += pg.tag_b2c;
-        if (selectedTagSeries.has('tag_other')) sum += pg.tag_other;
-        return sum;
-      }
-      const hasNew = selectedLeadSeries.has('new_leads');
-      const hasRecontact = selectedLeadSeries.has('recontact_leads');
-      const hasPhone = selectedLeadSeries.has('phone_leads');
-      if (hasNew || hasRecontact) {
-        return (hasNew ? pg.new_leads : 0) + (hasRecontact ? pg.recontact_leads : 0);
-      }
-      return hasPhone ? pg.phone_leads : pg.total_leads;
-    };
-  }, [mode, selectedLeadSeries, selectedTagSeries]);
-
-  const maxDisplayValue = useMemo(
-    () => Math.max(1, ...sortedPages.map((p) => getDisplayMetricValue(p))),
-    [sortedPages, getDisplayMetricValue]
+  const maxLeadPageTotal = useMemo(
+    () => Math.max(1, ...sortedLeadPages.map((pg) => pg.total_leads)),
+    [sortedLeadPages]
   );
 
-  const chartPages = useMemo(
-    () => (showAllBars ? sortedPages : sortedPages.slice(0, 12)),
-    [sortedPages, showAllBars]
-  );
+  const visibleLeadPages = showAllLeadPages ? sortedLeadPages : sortedLeadPages.slice(0, 8);
 
-  const toggleSeries = (key: string) => {
-    const setter = mode === 'leads' ? setSelectedLeadSeries : setSelectedTagSeries;
-    setter((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) {
-        if (next.size <= 1) return prev; // giữ tối thiểu 1 mục được chọn
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
+  // Tab 2: Sorted pages for Phone tab
+  const phoneRows = useMemo(() => {
+    const rows = safePages.map((pg) => {
+      const phones =
+        phoneSegment === 'new'
+          ? pg.new_phone_leads
+          : phoneSegment === 'recontact'
+          ? pg.recontact_phone_leads
+          : pg.phone_leads;
+      const denom =
+        phoneSegment === 'new'
+          ? pg.new_leads
+          : phoneSegment === 'recontact'
+          ? pg.recontact_leads
+          : pg.total_leads;
+      const rate =
+        phoneSegment === 'new' && typeof pg.phone_rate === 'number'
+          ? pg.phone_rate
+          : denom > 0
+          ? Number(((phones / denom) * 100).toFixed(1))
+          : 0;
+      return { pg, phones, denom, rate };
     });
-  };
 
-  const selectAllSeries = () => {
-    if (mode === 'leads') {
-      setSelectedLeadSeries(new Set(ALL_LEAD_KEYS));
-    } else {
-      setSelectedTagSeries(new Set(ALL_TAG_KEYS));
+    rows.sort((a, b) => {
+      if (phoneSort === 'rate') return b.rate - a.rate || b.phones - a.phones;
+      return b.phones - a.phones || b.rate - a.rate;
+    });
+    return rows;
+  }, [safePages, phoneSegment, phoneSort]);
+
+  const maxPhoneVal = useMemo(
+    () => Math.max(1, ...phoneRows.map((r) => r.phones)),
+    [phoneRows]
+  );
+
+  const visiblePhoneRows = showAllPhonePages ? phoneRows : phoneRows.slice(0, 8);
+
+  // Tab 3: Aggregated Tag Dictionary rows across all pages
+  const tagDictionaryRows = useMemo<AggregatedTagRow[]>(() => {
+    const map = new Map<string, AggregatedTagRow>();
+    const cleanMap = (raw?: Record<string, Record<string, number>>) =>
+      sanitizeBreakdown ? sanitizeBreakdown(raw) : raw;
+
+    for (const pg of safePages) {
+      const totalBd = cleanMap(pg.tag_breakdown) || {};
+      const newBd = cleanMap(pg.new_tag_breakdown) || {};
+      const reBd = cleanMap(pg.recontact_tag_breakdown) || {};
+      const phoneBd = cleanMap(pg.phone_tag_breakdown) || {};
+      const pgHasSplit = Boolean(pg.new_tag_breakdown || pg.recontact_tag_breakdown);
+      const pgHasPhones = Boolean(pg.phone_tag_breakdown);
+
+      for (const bucket of TAG_BUCKETS) {
+        const entries = totalBd[bucket] || {};
+        for (const [tag, count] of Object.entries(entries)) {
+          if (count <= 0) continue;
+          const mapKey = `${bucket}::${tag}`;
+          let row = map.get(mapKey);
+          if (!row) {
+            row = {
+              key: mapKey,
+              bucket,
+              tag,
+              totalLeads: 0,
+              newLeads: 0,
+              recontactLeads: 0,
+              phones: 0,
+              hasSplit: false,
+              hasPhones: false,
+              pages: [],
+            };
+            map.set(mapKey, row);
+          }
+          row.totalLeads += count;
+          if (pgHasSplit) {
+            row.hasSplit = true;
+            row.newLeads += newBd[bucket]?.[tag] || 0;
+            row.recontactLeads += reBd[bucket]?.[tag] || 0;
+          }
+          if (pgHasPhones) {
+            row.hasPhones = true;
+            row.phones += phoneBd[bucket]?.[tag] || 0;
+          }
+          row.pages.push({ pageId: pg.page_id, leads: count });
+        }
+      }
     }
-  };
 
-  const toggleExpandPage = (pgId: string) => {
-    setExpandedPages((prev) => {
-      const next = new Set(prev);
-      if (next.has(pgId)) next.delete(pgId);
-      else next.add(pgId);
-      return next;
+    const q = tagSearch.trim().toLowerCase();
+    const list = Array.from(map.values()).filter((row) => {
+      if (tagGroupFilter !== 'all' && row.bucket !== tagGroupFilter) return false;
+      if (q) {
+        const matchTag = row.tag.toLowerCase().includes(q) || row.bucket.toLowerCase().includes(q);
+        const matchPage = row.pages.some((p) => p.pageId.toLowerCase().includes(q));
+        if (!matchTag && !matchPage) return false;
+      }
+      return true;
     });
+
+    list.forEach((row) => row.pages.sort((a, b) => b.leads - a.leads));
+
+    list.sort((a, b) => {
+      if (tagSort === 'phones') return b.phones - a.phones || b.totalLeads - a.totalLeads;
+      if (tagSort === 'rate') {
+        const ra = a.totalLeads > 0 ? a.phones / a.totalLeads : 0;
+        const rb = b.totalLeads > 0 ? b.phones / b.totalLeads : 0;
+        return rb - ra || b.phones - a.phones;
+      }
+      return b.totalLeads - a.totalLeads || b.phones - a.phones;
+    });
+
+    return list;
+  }, [safePages, sanitizeBreakdown, tagSearch, tagGroupFilter, tagSort]);
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const idx = TAB_ITEMS.findIndex((t) => t.id === activeTab);
+    const nextIdx =
+      e.key === 'ArrowRight'
+        ? (idx + 1) % TAB_ITEMS.length
+        : (idx - 1 + TAB_ITEMS.length) % TAB_ITEMS.length;
+    const nextTab = TAB_ITEMS[nextIdx].id;
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
   };
 
-  const getRankBadgeClass = (idx: number) => {
-    if (idx === 0) return 'bg-gold-light text-gold-dark border border-gold-border';
-    if (idx === 1) return 'bg-eztech-light text-eztech border border-eztech-border';
-    if (idx === 2) return 'bg-slate-200 text-navy border border-slate-300';
-    return 'bg-slate-100 text-slate-500 border border-slate-200/80';
-  };
-
-  const getRateBadgeClass = (rate: number) => {
-    if (rate >= 45) return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-    if (rate >= 25) return 'bg-gold-light text-gold-dark border-gold-border';
-    return 'bg-slate-100 text-slate-600 border-slate-200';
-  };
-
-  const chartHeight = Math.max(280, chartPages.length * 76 + 24);
-  const visibleTagsForList: readonly (typeof TAG_BUCKETS)[number][] = mode === 'tags'
-    ? TAG_BUCKETS.filter((b) => selectedTagSeries.has(BUCKET_TO_SERIES_KEY[b]))
-    : TAG_BUCKETS;
-
-  const isLeadNewChecked = mode !== 'leads' || selectedLeadSeries.has('new_leads');
-  const isLeadRecontactChecked = mode !== 'leads' || selectedLeadSeries.has('recontact_leads');
-  const isLeadPhoneChecked = mode !== 'leads' || selectedLeadSeries.has('phone_leads');
+  const phoneSegmentTotal =
+    phoneSegment === 'new'
+      ? bucketTotals.totalNewPhonesAll
+      : phoneSegment === 'recontact'
+      ? bucketTotals.totalRecontactPhonesAll
+      : bucketTotals.totalPhonesAll;
 
   return (
     <section
       aria-label="Hiệu suất và phân loại Tag theo từng Page"
       className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-card space-y-4"
     >
-      {/* Controls Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-navy">
-          Hiệu suất &amp; Phân loại Tag theo từng Page
-        </h3>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Mode Switcher */}
-          <div
-            role="tablist"
-            aria-label="Chế độ biểu đồ Page"
-            className="inline-flex items-center bg-slate-100 border border-slate-200/80 rounded-lg p-0.5"
-          >
+      {/* Header Row: Title + 3-Tab Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-navy">
+            Hiệu suất &amp; Phân loại Tag theo từng Page
+          </h3>
+          {selectedPageSet.size > 0 && (
             <button
               type="button"
-              role="tab"
-              aria-selected={mode === 'leads'}
-              onClick={() => setMode('leads')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all duration-150 cursor-pointer ${
-                mode === 'leads'
-                  ? 'bg-white text-navy shadow-sm'
-                  : 'text-slate-500 hover:text-navy'
-              }`}
+              onClick={() => onSelectPage('')}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
             >
-              <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
-              Lead &amp; SĐT
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'tags'}
-              onClick={() => setMode('tags')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all duration-150 cursor-pointer ${
-                mode === 'tags'
-                  ? 'bg-white text-navy shadow-sm'
-                  : 'text-slate-500 hover:text-navy'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-              Loại Tag
-            </button>
-          </div>
-
-          {/* Sort Selector */}
-          <select
-            aria-label="Sắp xếp danh sách Page"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortKey)}
-            className="px-2.5 py-1.5 text-xs font-medium bg-white text-navy border border-slate-200/90 rounded-lg hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech cursor-pointer"
-          >
-            <option value="total">Sắp xếp: Tổng Lead</option>
-            <option value="new">Sắp xếp: Lead Mới</option>
-            <option value="phone">Sắp xếp: SĐT thu được</option>
-            <option value="rate">Sắp xếp: Tỉ lệ SĐT/Mới %</option>
-            <option value="tag_dt">Sắp xếp: Tag Đào tạo</option>
-            <option value="tag_lo">Sắp xếp: Tag Lead Other</option>
-            <option value="tag_b2c">Sắp xếp: Tag B2C</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Multi-Select Checkbox Filter Pills (filters BOTH chart & list) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {activeSeriesList.map((s) => {
-            const isChecked = checkedSet.has(s.key);
-            return (
-              <button
-                key={s.key}
-                type="button"
-                role="checkbox"
-                aria-checked={isChecked}
-                onClick={() => toggleSeries(s.key)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] border transition-all duration-150 cursor-pointer active:scale-[0.97] ${
-                  isChecked
-                    ? 'bg-white text-navy font-semibold border-slate-300 shadow-xs hover:border-eztech-border'
-                    : 'bg-slate-50 text-slate-400 font-medium border-slate-200/80 hover:text-slate-600 hover:border-slate-300'
-                }`}
-              >
-                <span
-                  className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border transition-colors duration-150 ${
-                    isChecked ? 'border-transparent text-white' : 'border-slate-300 bg-white'
-                  }`}
-                  style={isChecked ? { backgroundColor: s.color } : undefined}
-                  aria-hidden="true"
-                >
-                  {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                </span>
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: s.color, opacity: isChecked ? 1 : 0.4 }}
-                  aria-hidden="true"
-                />
-                <span>{s.label}</span>
-              </button>
-            );
-          })}
-
-          {!allChecked && (
-            <button
-              type="button"
-              onClick={selectAllSeries}
-              className="px-2 py-1 text-[11px] font-semibold text-eztech hover:bg-eztech-light rounded-lg transition-colors cursor-pointer"
-            >
-              Chọn tất cả
+              <X className="w-3 h-3" aria-hidden="true" />
+              Bỏ lọc page ({selectedPageSet.size})
             </button>
           )}
         </div>
 
-        {selectedPageSet.size > 0 && (
-          <button
-            type="button"
-            onClick={() => onSelectPage('')}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-          >
-            <X className="w-3 h-3" aria-hidden="true" />
-            Bỏ lọc page ({selectedPageSet.size})
-          </button>
-        )}
+        <div
+          role="tablist"
+          aria-label="Chế độ xem hiệu suất Page và Tag"
+          onKeyDown={handleTabKeyDown}
+          className="inline-flex items-center bg-slate-100 border border-slate-200/80 rounded-lg p-0.5 overflow-x-auto whitespace-nowrap"
+        >
+          {TAB_ITEMS.map(({ id, label, icon: Icon }) => {
+            const isSelected = activeTab === id;
+            return (
+              <button
+                key={id}
+                ref={(el) => {
+                  tabRefs.current[id] = el;
+                }}
+                id={`${baseId}-tab-${id}`}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-controls={`${baseId}-panel-${id}`}
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all duration-150 cursor-pointer shrink-0 ${
+                  isSelected
+                    ? 'bg-white text-navy shadow-sm'
+                    : 'text-slate-500 hover:text-navy'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Main 2-Column Body */}
-      {sortedPages.length === 0 ? (
+      {safePages.length === 0 ? (
         <div className="flex items-center justify-center py-12 text-slate-400 text-xs">
           Chưa có dữ liệu theo từng page trong kỳ này
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-          {/* Left: Interactive Horizontal BarChart */}
-          <div className="xl:col-span-6 min-w-0 flex flex-col justify-center">
-            <div className="max-h-[480px] overflow-y-auto pr-1 custom-scrollbar">
-              <ResponsiveContainer width="100%" height={chartHeight}>
-                <BarChart
-                  data={chartPages}
-                  layout="vertical"
-                  margin={{ top: 8, right: 16, left: 4, bottom: 8 }}
-                  barSize={mode === 'leads' ? 16 : 22}
-                  barGap={4}
-                  barCategoryGap="24%"
-                  onMouseMove={(state: any) => {
-                    const pg = state?.activePayload?.[0]?.payload?.page_id;
-                    const nextPg = pg ? String(pg) : null;
-                    setHoveredPage((prev) => (prev === nextPg ? prev : nextPg));
-                  }}
-                  onMouseLeave={() => setHoveredPage(null)}
-                  onClick={(state: any) => {
-                    const pg = state?.activePayload?.[0]?.payload?.page_id;
-                    if (pg) onSelectPage(String(pg));
-                  }}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="var(--ez-chart-grid)" />
-                  <XAxis
-                    type="number"
-                    allowDecimals={false}
-                    stroke="var(--ez-chart-axis)"
-                    fontSize={11}
-                    tickLine={false}
-                    axisLine={false}
-                  />
-                  <YAxis
-                    type="category"
-                    dataKey="shortName"
-                    width={176}
-                    stroke="var(--ez-chart-axis)"
-                    fontSize={11}
-                    tickLine={false}
-                    axisLine={false}
-                  />
-                  <Tooltip
-                    content={<PageChartTooltip selectedPageSet={selectedPageSet} />}
-                    cursor={{ fill: 'var(--ez-brand-tint)', opacity: 0.35 }}
-                  />
-                  {activeSeriesList.map((series) => {
-                    if (!checkedSet.has(series.key)) return null;
-                    return (
-                      <Bar
-                        key={series.key}
-                        dataKey={series.key}
-                        name={series.label}
-                        stackId={series.stackId}
-                        fill={series.color}
-                        radius={[0, 3, 3, 0]}
-                        isAnimationActive={true}
-                        animationDuration={300}
-                        animationEasing="ease-out"
-                      >
-                        {chartPages.map((entry) => {
-                          const isDimmed =
-                            (hoveredPage && hoveredPage !== entry.page_id) ||
-                            (selectedPageSet.size > 0 && !selectedPageSet.has(entry.page_id) && hoveredPage !== entry.page_id);
-                          return (
-                            <Cell
-                              key={`${series.key}-${entry.page_id}`}
-                              fill={series.color}
-                              fillOpacity={isDimmed ? 0.32 : 1}
-                              style={{ transition: 'fill-opacity 180ms ease' }}
-                            />
-                          );
-                        })}
-                      </Bar>
-                    );
-                  })}
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-
-            {sortedPages.length > 12 && (
-              <div className="mt-2 pt-2 border-t border-slate-100 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setShowAllBars((prev) => !prev)}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold text-eztech bg-eztech-light hover:bg-eztech-border/50 border border-eztech-border transition-colors cursor-pointer"
-                >
-                  {showAllBars ? 'Thu gọn Top 12' : `Xem tất cả (${sortedPages.length} page)`}
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform duration-200 motion-reduce:transition-none ${showAllBars ? 'rotate-180' : ''}`}
-                    aria-hidden="true"
-                  />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Right: Interactive Ranked List with Expandable Tag Drilldown */}
-          <div className="xl:col-span-6 min-w-0 max-h-[480px] overflow-y-auto pr-1 space-y-2 custom-scrollbar">
-            {sortedPages.map((pg, idx) => {
-              const isSelected = selectedPageSet.has(pg.page_id);
-              const isHovered = hoveredPage === pg.page_id;
-              const isExpanded = expandedPages.has(pg.page_id);
-              const displayValue = getDisplayMetricValue(pg);
-              const progressPct = displayValue > 0 ? Math.max(2, (displayValue / maxDisplayValue) * 100) : 0;
-              const visibleTagSum = Math.max(
-                1,
-                visibleTagsForList.reduce((acc, b) => acc + (pg.tag_stats?.[b] || 0), 0)
-              );
-              const sanitizedSub = sanitizeBreakdown
-                ? sanitizeBreakdown(pg.tag_breakdown)
-                : pg.tag_breakdown;
-
-              return (
-                <div
-                  key={pg.page_id}
-                  onMouseEnter={() => setHoveredPage((prev) => (prev === pg.page_id ? prev : pg.page_id))}
-                  onMouseLeave={() => setHoveredPage(null)}
-                  className={`rounded-xl border transition-colors duration-150 ${
-                    isSelected
-                      ? 'border-eztech-border bg-eztech-light/50 shadow-sm'
-                      : isHovered
-                      ? 'border-eztech-border/70 bg-slate-50 shadow-sm'
-                      : 'border-slate-200/80 bg-white hover:border-slate-300'
-                  }`}
-                >
-                  <div className="p-3">
-                    <div className="flex items-start justify-between gap-2">
-                      {/* Clickable main area to filter by page */}
+        <>
+          {/* TAB 1: LEAD */}
+          {activeTab === 'leads' && (
+            <div
+              id={`${baseId}-panel-leads`}
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-leads`}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-5"
+            >
+              {/* Left: Lead by Page */}
+              <div className="lg:col-span-7 min-w-0 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-navy">Theo Page</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      role="group"
+                      aria-label="Kiểu hiển thị thanh Lead theo Page"
+                      className="inline-flex items-center bg-slate-100 border border-slate-200/80 rounded-lg p-0.5 text-[11px]"
+                    >
                       <button
                         type="button"
-                        onClick={() => onSelectPage(pg.page_id)}
-                        className="flex-1 min-w-0 text-left cursor-pointer space-y-2"
+                        aria-pressed={leadBarMode === 'type'}
+                        onClick={() => setLeadBarMode('type')}
+                        className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                          leadBarMode === 'type' ? 'bg-white text-navy font-semibold shadow-sm' : 'text-slate-500 hover:text-navy'
+                        }`}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold shrink-0 tabular-nums ${getRankBadgeClass(idx)}`}
-                          >
-                            #{idx + 1}
-                          </span>
-                          <span className="text-xs font-semibold text-navy truncate" title={pg.page_id}>
+                        Mới / Lại
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={leadBarMode === 'tag'}
+                        onClick={() => setLeadBarMode('tag')}
+                        className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                          leadBarMode === 'tag' ? 'bg-white text-navy font-semibold shadow-sm' : 'text-slate-500 hover:text-navy'
+                        }`}
+                      >
+                        Theo Tag
+                      </button>
+                    </div>
+                    <select
+                      aria-label="Sắp xếp Lead theo Page"
+                      value={leadSort}
+                      onChange={(e) => setLeadSort(e.target.value as LeadSortKey)}
+                      className="px-2 py-1 text-[11px] font-medium bg-white text-navy border border-slate-200/90 rounded-lg hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech cursor-pointer"
+                    >
+                      <option value="total">Tổng Lead</option>
+                      <option value="new">Tạo mới</option>
+                      <option value="recontact">Contact lại</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Inline Legend */}
+                <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                  {leadBarMode === 'type' ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: NEW_LEAD_COLOR }} aria-hidden="true" />
+                        Lead mới
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: RECONTACT_COLOR }} aria-hidden="true" />
+                        Contact lại
+                      </span>
+                    </>
+                  ) : (
+                    TAG_BUCKETS.map((b) => (
+                      <span key={b} className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: getTagColor(b) }} aria-hidden="true" />
+                        {b}
+                      </span>
+                    ))
+                  )}
+                </div>
+
+                {/* Horizontal Stacked Bars */}
+                <div className="space-y-1.5">
+                  {visibleLeadPages.map((pg) => {
+                    const isSelected = selectedPageSet.has(pg.page_id);
+                    const topBucket = TAG_BUCKETS.reduce(
+                      (best, b) =>
+                        (pg.tag_stats?.[b] || 0) > (pg.tag_stats?.[best] || 0) ? b : best,
+                      TAG_BUCKETS[0]
+                    );
+                    const topBucketCount = pg.tag_stats?.[topBucket] || 0;
+
+                    return (
+                      <button
+                        key={pg.page_id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => onSelectPage(pg.page_id)}
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-eztech-light border-eztech-border'
+                            : 'bg-white border-transparent hover:bg-slate-50 hover:border-slate-200/80'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-3 text-xs mb-1.5">
+                          <span className="font-medium text-navy truncate min-w-0" title={pg.page_id}>
                             {pg.page_id}
                           </span>
-                          {isSelected && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-eztech-light text-eztech border border-eztech-border shrink-0">
-                              Đang lọc
+                          <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                            <span className="font-semibold text-navy">
+                              {pg.total_leads.toLocaleString()}
                             </span>
-                          )}
+                            <span className="text-[11px] text-slate-400">
+                              {leadBarMode === 'type'
+                                ? `Mới ${pg.new_leads.toLocaleString()} • Lại ${pg.recontact_leads.toLocaleString()}`
+                                : topBucketCount > 0
+                                ? `${topBucket} ${topBucketCount.toLocaleString()}`
+                                : '—'}
+                            </span>
+                          </div>
                         </div>
 
-                        {/* Proportional Progress Bar */}
-                        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
-                            style={{
-                              width: `${progressPct}%`,
-                              background: isSelected
-                                ? 'linear-gradient(90deg, #1E5BD6 0%, #FFC107 100%)'
-                                : mode === 'tags'
-                                ? 'linear-gradient(90deg, #0A1F44 0%, #1E5BD6 100%)'
-                                : 'linear-gradient(90deg, #1E5BD6 0%, #5A8DEE 100%)',
-                            }}
-                          />
-                        </div>
-
-                        {/* Numeric KPI Row */}
-                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums">
-                          {mode === 'leads' ? (
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                              <span className="text-slate-500">
-                                Tổng <strong className="text-navy">{pg.total_leads.toLocaleString()}</strong>
-                              </span>
-                              <span className={isLeadNewChecked ? 'text-slate-500' : 'text-slate-300 opacity-55'}>
-                                Mới <strong className={isLeadNewChecked ? 'text-eztech' : 'text-slate-400'}>{pg.new_leads.toLocaleString()}</strong>
-                              </span>
-                              <span className={isLeadRecontactChecked ? 'text-slate-500' : 'text-slate-300 opacity-55'}>
-                                Lại <strong className={isLeadRecontactChecked ? 'text-navy' : 'text-slate-400'}>{pg.recontact_leads.toLocaleString()}</strong>
-                              </span>
-                              <span className={isLeadPhoneChecked ? 'text-slate-500' : 'text-slate-300 opacity-55'}>
-                                SĐT <strong className={isLeadPhoneChecked ? 'text-gold-dark' : 'text-slate-400'}>{pg.phone_leads.toLocaleString()}</strong>
-                              </span>
-                            </div>
+                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden flex gap-px">
+                          {leadBarMode === 'type' ? (
+                            <>
+                              {pg.new_leads > 0 && (
+                                <span
+                                  className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                  style={{
+                                    width: `${(pg.new_leads / maxLeadPageTotal) * 100}%`,
+                                    backgroundColor: NEW_LEAD_COLOR,
+                                  }}
+                                />
+                              )}
+                              {pg.recontact_leads > 0 && (
+                                <span
+                                  className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                  style={{
+                                    width: `${(pg.recontact_leads / maxLeadPageTotal) * 100}%`,
+                                    backgroundColor: RECONTACT_COLOR,
+                                  }}
+                                />
+                              )}
+                            </>
                           ) : (
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                              {TAG_BUCKETS.map((bucket) => {
-                                const isBucketChecked = selectedTagSeries.has(BUCKET_TO_SERIES_KEY[bucket]);
-                                const val = pg.tag_stats?.[bucket] || 0;
-                                return (
-                                  <span
-                                    key={bucket}
-                                    className={isBucketChecked ? 'text-slate-500' : 'text-slate-300 opacity-55'}
-                                  >
-                                    {bucket}{' '}
-                                    <strong className={isBucketChecked ? 'text-navy' : 'text-slate-400'}>
-                                      {val.toLocaleString()}
-                                    </strong>
-                                  </span>
-                                );
-                              })}
-                            </div>
+                            TAG_BUCKETS.map((b) => {
+                              const val = pg.tag_stats?.[b] || 0;
+                              if (val <= 0) return null;
+                              return (
+                                <span
+                                  key={b}
+                                  className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                  style={{
+                                    width: `${(val / maxLeadPageTotal) * 100}%`,
+                                    backgroundColor: getTagColor(b),
+                                  }}
+                                />
+                              );
+                            })
                           )}
-                          <span
-                            className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getRateBadgeClass(pg.phone_rate)}`}
-                            title="Tỉ lệ SĐT mới / Lead mới"
-                          >
-                            {pg.phone_rate.toFixed(1)}%
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {sortedLeadPages.length > 8 && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllLeadPages((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-eztech hover:bg-eztech-light transition-colors cursor-pointer"
+                    >
+                      {showAllLeadPages ? 'Thu gọn' : `Xem tất cả (${sortedLeadPages.length})`}
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform duration-200 motion-reduce:transition-none ${
+                          showAllLeadPages ? 'rotate-180' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Right: Lead by Tag Group */}
+              <div className="lg:col-span-5 min-w-0 lg:border-l lg:border-slate-100 lg:pl-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-navy">Theo nhóm Tag</span>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    {bucketTotals.totalLeadsAll.toLocaleString()} lead
+                  </span>
+                </div>
+
+                <div className="space-y-2.5">
+                  {TAG_BUCKETS.map((bucket) => {
+                    const stats = bucketTotals.byBucket[bucket];
+                    const isSelected = selectedTagCategory === bucket;
+                    const color = getTagColor(bucket);
+                    const totalShare = fmtPct(stats.totalLeads, bucketTotals.totalLeadsAll);
+                    const barBase = Math.max(1, bucketTotals.totalLeadsAll);
+
+                    return (
+                      <button
+                        key={bucket}
+                        type="button"
+                        disabled={!onSelectTagCategory}
+                        aria-pressed={onSelectTagCategory ? isSelected : undefined}
+                        onClick={() => {
+                          if (!onSelectTagCategory) return;
+                          onSelectTagCategory(isSelected ? null : bucket);
+                        }}
+                        className={`w-full text-left p-3 rounded-xl border transition-colors ${
+                          onSelectTagCategory ? 'cursor-pointer' : 'cursor-default'
+                        } ${
+                          isSelected
+                            ? 'bg-eztech-light border-eztech-border'
+                            : 'bg-slate-50 border-slate-200/70 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                          <span className="inline-flex items-center gap-2 font-medium text-navy">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: color }}
+                              aria-hidden="true"
+                            />
+                            {bucket}
+                          </span>
+                          <span className="tabular-nums font-semibold text-navy">
+                            {stats.totalLeads.toLocaleString()}{' '}
+                            <span className="font-normal text-slate-400">({totalShare}%)</span>
                           </span>
                         </div>
 
-                        {/* Inline Stacked Tag Composition Bar */}
-                        <div
-                          className="h-1.5 w-full rounded-full overflow-hidden flex bg-slate-100"
-                          title={`Đào tạo: ${pg.tag_dt} • Lead Other: ${pg.tag_lo} • B2C: ${pg.tag_b2c} • Other: ${pg.tag_other}`}
-                        >
-                          {visibleTagsForList.map((bucket) => {
-                            const val = pg.tag_stats?.[bucket] || 0;
-                            if (val <= 0) return null;
-                            const pctVal = (val / visibleTagSum) * 100;
-                            return (
+                        <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden flex">
+                          {bucketTotals.hasLeadSplit ? (
+                            <>
+                              {stats.newLeads > 0 && (
+                                <span
+                                  className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                  style={{
+                                    width: `${(stats.newLeads / barBase) * 100}%`,
+                                    backgroundColor: color,
+                                  }}
+                                />
+                              )}
+                              {stats.recontactLeads > 0 && (
+                                <span
+                                  className="h-full opacity-40 transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                  style={{
+                                    width: `${(stats.recontactLeads / barBase) * 100}%`,
+                                    backgroundColor: color,
+                                  }}
+                                />
+                              )}
+                            </>
+                          ) : (
+                            stats.totalLeads > 0 && (
                               <span
-                                key={bucket}
-                                className="transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
                                 style={{
-                                  width: `${pctVal}%`,
-                                  backgroundColor: colorMap[bucket] || '#64748B',
+                                  width: `${(stats.totalLeads / barBase) * 100}%`,
+                                  backgroundColor: color,
                                 }}
-                                title={`${bucket}: ${val.toLocaleString()} (${pctVal.toFixed(1)}%)`}
                               />
-                            );
-                          })}
+                            )
+                          )}
                         </div>
-                      </button>
 
-                      {/* Expand/Collapse Drilldown Button */}
+                        {bucketTotals.hasLeadSplit && (
+                          <div className="mt-1.5 text-[11px] text-slate-500 tabular-nums">
+                            Mới <strong className="text-navy font-semibold">{stats.newLeads.toLocaleString()}</strong>
+                            {' • '}
+                            Contact lại <strong className="text-navy font-semibold">{stats.recontactLeads.toLocaleString()}</strong>
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: SĐT */}
+          {activeTab === 'phones' && (
+            <div
+              id={`${baseId}-panel-phones`}
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-phones`}
+              className="space-y-4"
+            >
+              {/* Sub-filter toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-medium text-slate-500">Phân loại:</span>
+                  <div
+                    role="group"
+                    aria-label="Phân loại SĐT theo loại Lead"
+                    className="inline-flex items-center bg-slate-100 border border-slate-200/80 rounded-lg p-0.5 text-[11px]"
+                  >
+                    {(
+                      [
+                        { id: 'all', label: 'Tất cả' },
+                        { id: 'new', label: 'Tạo mới' },
+                        { id: 'recontact', label: 'Contact lại' },
+                      ] as const
+                    ).map((seg) => (
+                      <button
+                        key={seg.id}
+                        type="button"
+                        aria-pressed={phoneSegment === seg.id}
+                        onClick={() => setPhoneSegment(seg.id)}
+                        className={`px-2.5 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                          phoneSegment === seg.id
+                            ? 'bg-white text-navy font-semibold shadow-sm'
+                            : 'text-slate-500 hover:text-navy'
+                        }`}
+                      >
+                        {seg.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <select
+                  aria-label="Sắp xếp SĐT theo Page"
+                  value={phoneSort}
+                  onChange={(e) => setPhoneSort(e.target.value as PhoneSortKey)}
+                  className="px-2 py-1 text-[11px] font-medium bg-white text-navy border border-slate-200/90 rounded-lg hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech cursor-pointer"
+                >
+                  <option value="phones">Số SĐT</option>
+                  <option value="rate">Tỉ lệ SĐT %</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                {/* Left: Phone by Page */}
+                <div className="lg:col-span-7 min-w-0 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-navy">SĐT theo Page</span>
+                    {phoneSegment === 'all' && (
+                      <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: NEW_PHONE_COLOR }} aria-hidden="true" />
+                          SĐT mới
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: RECONTACT_COLOR }} aria-hidden="true" />
+                          SĐT contact lại
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {visiblePhoneRows.map(({ pg, phones, rate }) => {
+                      const isSelected = selectedPageSet.has(pg.page_id);
+                      return (
+                        <button
+                          key={pg.page_id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => onSelectPage(pg.page_id)}
+                          className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-eztech-light border-eztech-border'
+                              : 'bg-white border-transparent hover:bg-slate-50 hover:border-slate-200/80'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3 text-xs mb-1.5">
+                            <span className="font-medium text-navy truncate min-w-0" title={pg.page_id}>
+                              {pg.page_id}
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                              <span className="font-semibold text-navy">
+                                {phones.toLocaleString()} SĐT
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md border text-[11px] font-semibold ${getRateBadgeClass(rate)}`}
+                              >
+                                {rate.toFixed(1)}%
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden flex gap-px">
+                            {phoneSegment === 'all' ? (
+                              <>
+                                {pg.new_phone_leads > 0 && (
+                                  <span
+                                    className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                    style={{
+                                      width: `${(pg.new_phone_leads / maxPhoneVal) * 100}%`,
+                                      backgroundColor: NEW_PHONE_COLOR,
+                                    }}
+                                  />
+                                )}
+                                {pg.recontact_phone_leads > 0 && (
+                                  <span
+                                    className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                    style={{
+                                      width: `${(pg.recontact_phone_leads / maxPhoneVal) * 100}%`,
+                                      backgroundColor: RECONTACT_COLOR,
+                                    }}
+                                  />
+                                )}
+                              </>
+                            ) : (
+                              phones > 0 && (
+                                <span
+                                  className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                  style={{
+                                    width: `${(phones / maxPhoneVal) * 100}%`,
+                                    backgroundColor: phoneSegment === 'new' ? NEW_PHONE_COLOR : RECONTACT_COLOR,
+                                  }}
+                                />
+                              )
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {phoneRows.length > 8 && (
+                    <div className="pt-1">
                       <button
                         type="button"
-                        aria-expanded={isExpanded}
-                        aria-label={`${isExpanded ? 'Thu gọn' : 'Mở chi tiết'} tag của ${pg.page_id}`}
-                        onClick={() => toggleExpandPage(pg.page_id)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-navy hover:bg-slate-100 transition-colors cursor-pointer shrink-0 mt-0.5"
+                        onClick={() => setShowAllPhonePages((prev) => !prev)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-eztech hover:bg-eztech-light transition-colors cursor-pointer"
                       >
-                        <ChevronRight
-                          className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${
-                            isExpanded ? 'rotate-90' : ''
+                        {showAllPhonePages ? 'Thu gọn' : `Xem tất cả (${phoneRows.length})`}
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-200 motion-reduce:transition-none ${
+                            showAllPhonePages ? 'rotate-180' : ''
                           }`}
                           aria-hidden="true"
                         />
                       </button>
                     </div>
+                  )}
+                </div>
+
+                {/* Right: Phone by Tag Group */}
+                <div className="lg:col-span-5 min-w-0 lg:border-l lg:border-slate-100 lg:pl-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-navy">SĐT theo nhóm Tag</span>
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {bucketTotals.hasPhoneBucketStats ? `${phoneSegmentTotal.toLocaleString()} SĐT` : '—'}
+                    </span>
                   </div>
 
-                  {/* Smooth CSS Grid Accordion Drilldown Drawer */}
-                  <div
-                    className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none ${
-                      isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
-                    }`}
-                  >
-                    <div className="overflow-hidden">
-                      <div className="px-3 pb-3 pt-2 border-t border-slate-100 space-y-2.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {TAG_BUCKETS.map((bucket) => {
-                            const cnt = pg.tag_stats?.[bucket] || 0;
-                            const isTagSelected = selectedTagCategory === bucket;
-                            const pctVal = pg.total_leads > 0 ? ((cnt / pg.total_leads) * 100).toFixed(1) : '0.0';
-                            return (
-                              <button
-                                key={bucket}
-                                type="button"
-                                tabIndex={isExpanded ? undefined : -1}
-                                disabled={!onSelectTagCategory || cnt === 0}
-                                onClick={() => {
-                                  if (!onSelectTagCategory) return;
-                                  onSelectTagCategory(isTagSelected ? null : bucket);
-                                }}
-                                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
-                                  onSelectTagCategory && cnt > 0 ? 'cursor-pointer hover:border-eztech-border' : 'cursor-default opacity-60'
-                                } ${
-                                  isTagSelected
-                                    ? 'bg-eztech-light text-eztech border-eztech-border font-semibold'
-                                    : 'bg-slate-50 text-slate-600 border-slate-200/80'
-                                }`}
-                              >
-                                <span
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{ backgroundColor: colorMap[bucket] || '#64748B' }}
-                                />
-                                <span>{bucket}:</span>
-                                <span className="font-mono font-bold text-navy tabular-nums">
-                                  {cnt.toLocaleString()}
-                                </span>
-                                <span className="text-[10px] text-slate-400 font-mono">({pctVal}%)</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {sanitizedSub && Object.keys(sanitizedSub).length > 0 && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {TAG_BUCKETS.map((bucket) => {
-                              const subEntries = Object.entries(sanitizedSub[bucket] || {})
-                                .filter(([, v]) => v > 0)
-                                .sort((a, b) => b[1] - a[1])
-                                .slice(0, 5);
-                              if (subEntries.length === 0) return null;
-                              return (
-                                <div
-                                  key={bucket}
-                                  className="p-2 rounded-lg bg-slate-50 border border-slate-200/70 space-y-1"
-                                >
-                                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                    <span
-                                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                                      style={{ backgroundColor: colorMap[bucket] || '#64748B' }}
-                                    />
-                                    <span>{bucket}</span>
-                                  </div>
-                                  {subEntries.map(([subTag, cnt]) => (
-                                    <div key={subTag} className="flex items-center justify-between gap-2 text-[11px]">
-                                      <span className="text-slate-600 truncate" title={subTag}>
-                                        {subTag}
-                                      </span>
-                                      <span className="font-mono font-semibold text-navy shrink-0 tabular-nums">
-                                        {cnt.toLocaleString()}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
+                  {!bucketTotals.hasPhoneBucketStats ? (
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-500">
+                      Chưa có dữ liệu SĐT theo từng nhóm Tag từ máy chủ.
                     </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {TAG_BUCKETS.map((bucket) => {
+                        const stats = bucketTotals.byBucket[bucket];
+                        const isSelected = selectedTagCategory === bucket;
+                        const color = getTagColor(bucket);
+
+                        const shownPhones =
+                          phoneSegment === 'new'
+                            ? stats.newPhones
+                            : phoneSegment === 'recontact'
+                            ? stats.recontactPhones
+                            : stats.phones;
+                        const shownLeads =
+                          phoneSegment === 'new'
+                            ? stats.newLeads
+                            : phoneSegment === 'recontact'
+                            ? stats.recontactLeads
+                            : stats.totalLeads;
+                        const rateNum = shownLeads > 0 ? (shownPhones / shownLeads) * 100 : 0;
+                        const barPct = phoneSegmentTotal > 0 ? (shownPhones / phoneSegmentTotal) * 100 : 0;
+
+                        return (
+                          <button
+                            key={bucket}
+                            type="button"
+                            disabled={!onSelectTagCategory}
+                            aria-pressed={onSelectTagCategory ? isSelected : undefined}
+                            onClick={() => {
+                              if (!onSelectTagCategory) return;
+                              onSelectTagCategory(isSelected ? null : bucket);
+                            }}
+                            className={`w-full text-left p-3 rounded-xl border transition-colors ${
+                              onSelectTagCategory ? 'cursor-pointer' : 'cursor-default'
+                            } ${
+                              isSelected
+                                ? 'bg-eztech-light border-eztech-border'
+                                : 'bg-slate-50 border-slate-200/70 hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                              <span className="inline-flex items-center gap-2 font-medium text-navy">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: color }}
+                                  aria-hidden="true"
+                                />
+                                {bucket}
+                              </span>
+                              <div className="flex items-center gap-1.5 tabular-nums">
+                                <span className="font-semibold text-navy">
+                                  {shownPhones.toLocaleString()} SĐT
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md border text-[11px] font-semibold ${getRateBadgeClass(rateNum)}`}
+                                >
+                                  {rateNum.toFixed(1)}%
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                              <div
+                                className="h-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                                style={{
+                                  width: `${barPct}%`,
+                                  backgroundColor: color,
+                                }}
+                              />
+                            </div>
+
+                            <div className="mt-1.5 text-[11px] text-slate-500 tabular-nums">
+                              Mới <strong className="text-navy font-semibold">{stats.newPhones.toLocaleString()}</strong>
+                              {bucketTotals.hasLeadSplit ? ` (${fmtPct(stats.newPhones, stats.newLeads)}%)` : ''}
+                              {' • '}
+                              Lại <strong className="text-navy font-semibold">{stats.recontactPhones.toLocaleString()}</strong>
+                              {bucketTotals.hasLeadSplit ? ` (${fmtPct(stats.recontactPhones, stats.recontactLeads)}%)` : ''}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: BẢNG LOẠI TAG */}
+          {activeTab === 'tags' && (
+            <div
+              id={`${baseId}-panel-tags`}
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-tags`}
+              className="space-y-3"
+            >
+              {/* Compact 1-row Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <div className="relative">
+                    <Search
+                      className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Tìm tên tag hoặc page"
+                      value={tagSearch}
+                      onChange={(e) => setTagSearch(e.target.value)}
+                      placeholder="Tìm tên tag hoặc page..."
+                      className="pl-8 pr-7 py-1.5 text-xs bg-white text-navy border border-slate-200/90 rounded-lg placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech w-52 sm:w-60"
+                    />
+                    {tagSearch && (
+                      <button
+                        type="button"
+                        aria-label="Xóa từ khóa tìm kiếm"
+                        onClick={() => setTagSearch('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-navy cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="Lọc theo nhóm Tag"
+                    className="flex flex-wrap items-center gap-1"
+                  >
+                    {(['all', ...TAG_BUCKETS] as const).map((g) => {
+                      const isPressed = tagGroupFilter === g;
+                      return (
+                        <button
+                          key={g}
+                          type="button"
+                          aria-pressed={isPressed}
+                          onClick={() => setTagGroupFilter(g)}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                            isPressed
+                              ? 'bg-navy text-white border-navy font-semibold'
+                              : 'bg-slate-50 text-slate-600 border-slate-200/80 hover:border-slate-300'
+                          }`}
+                        >
+                          {g === 'all' ? 'Tất cả' : g}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </div>
+
+                <select
+                  aria-label="Sắp xếp bảng loại Tag"
+                  value={tagSort}
+                  onChange={(e) => setTagSort(e.target.value as TagSortKey)}
+                  className="px-2.5 py-1.5 text-[11px] font-medium bg-white text-navy border border-slate-200/90 rounded-lg hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-eztech/15 focus:border-eztech cursor-pointer"
+                >
+                  <option value="leads">Tổng Lead</option>
+                  <option value="phones">SĐT thu được</option>
+                  <option value="rate">Tỉ lệ SĐT %</option>
+                </select>
+              </div>
+
+              {/* Minimalist Scrollable Table */}
+              <div className="max-h-[380px] overflow-auto custom-scrollbar rounded-xl border border-slate-200/80">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200/80">
+                    <tr className="text-[11px] font-semibold text-slate-500 uppercase tracking-[0.04em]">
+                      <th scope="col" className="px-3.5 py-2.5 whitespace-nowrap">Nhóm</th>
+                      <th scope="col" className="px-3.5 py-2.5 whitespace-nowrap">Tag (Pancake)</th>
+                      <th scope="col" className="px-3.5 py-2.5 text-right whitespace-nowrap">Tổng Lead</th>
+                      <th scope="col" className="px-3.5 py-2.5 text-right whitespace-nowrap">Mới / Lại</th>
+                      <th scope="col" className="px-3.5 py-2.5 text-right whitespace-nowrap">SĐT (%)</th>
+                      <th scope="col" className="px-3.5 py-2.5 whitespace-nowrap">Page phát sinh</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {tagDictionaryRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-slate-400 text-xs">
+                          Không tìm thấy tag phù hợp với bộ lọc hiện tại.
+                        </td>
+                      </tr>
+                    ) : (
+                      tagDictionaryRows.map((row) => {
+                        const topPages = row.pages.slice(0, 2);
+                        const extraCount = Math.max(0, row.pages.length - 2);
+                        const phoneRate = row.totalLeads > 0 ? (row.phones / row.totalLeads) * 100 : 0;
+
+                        return (
+                          <tr key={row.key} className="hover:bg-slate-50 transition-colors">
+                            <td className="px-3.5 py-2.5 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: getTagColor(row.bucket) }}
+                                  aria-hidden="true"
+                                />
+                                {row.bucket}
+                              </span>
+                            </td>
+                            <td className="px-3.5 py-2.5 font-medium text-navy whitespace-nowrap">
+                              {row.tag}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right font-semibold text-navy tabular-nums whitespace-nowrap">
+                              {row.totalLeads.toLocaleString()}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right text-slate-500 tabular-nums whitespace-nowrap">
+                              {row.hasSplit ? (
+                                <>
+                                  <span className="text-navy font-medium">{row.newLeads.toLocaleString()}</span>
+                                  {' / '}
+                                  <span>{row.recontactLeads.toLocaleString()}</span>
+                                </>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums whitespace-nowrap">
+                              {row.hasPhones ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <span className="font-semibold text-navy">{row.phones.toLocaleString()}</span>
+                                  <span className="text-slate-400">({phoneRate.toFixed(1)}%)</span>
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2.5">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {topPages.map((pg) => (
+                                  <button
+                                    key={pg.pageId}
+                                    type="button"
+                                    onClick={() => onSelectPage(pg.pageId)}
+                                    title={`${pg.pageId} (${pg.leads.toLocaleString()} lead) — nhấn để lọc`}
+                                    className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-eztech-light text-slate-600 hover:text-eztech border border-slate-200/80 hover:border-eztech-border text-[11px] font-medium max-w-[160px] truncate transition-colors cursor-pointer"
+                                  >
+                                    {pg.pageId}
+                                  </button>
+                                ))}
+                                {extraCount > 0 && (
+                                  <span
+                                    title={row.pages
+                                      .slice(2)
+                                      .map((p) => `${p.pageId} (${p.leads})`)
+                                      .join(', ')}
+                                    className="px-1.5 py-0.5 rounded-md bg-slate-50 border border-slate-200/80 text-[11px] text-slate-500 tabular-nums"
+                                  >
+                                    +{extraCount}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </section>
   );

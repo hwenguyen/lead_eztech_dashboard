@@ -23,6 +23,14 @@ class PageMetricItem(BaseModel):
     phone_rate: float = 0.0
     tag_stats: Dict[str, int] = {}
     tag_breakdown: Dict[str, Dict[str, int]] = {}
+    new_tag_stats: Dict[str, int] = {}
+    recontact_tag_stats: Dict[str, int] = {}
+    phone_tag_stats: Dict[str, int] = {}
+    new_phone_tag_stats: Dict[str, int] = {}
+    recontact_phone_tag_stats: Dict[str, int] = {}
+    new_tag_breakdown: Dict[str, Dict[str, int]] = {}
+    recontact_tag_breakdown: Dict[str, Dict[str, int]] = {}
+    phone_tag_breakdown: Dict[str, Dict[str, int]] = {}
 
 
 class LeadMetricsSummary(BaseModel):
