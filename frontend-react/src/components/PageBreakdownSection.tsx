@@ -60,6 +60,21 @@ const getRateBadgeClass = (rate: number) => {
   return 'bg-slate-100 text-slate-600 border-slate-200';
 };
 
+interface HoverTooltipRow {
+  label: string;
+  value: string;
+  color?: string;
+}
+
+interface HoverTooltipData {
+  title: string;
+  subtitle?: string;
+  rows: HoverTooltipRow[];
+  footer?: string;
+  x: number;
+  y: number;
+}
+
 interface AggregatedTagRow {
   key: string;
   bucket: TagBucket;
@@ -97,6 +112,17 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
   const [tagSearch, setTagSearch] = useState('');
   const [tagGroupFilter, setTagGroupFilter] = useState<'all' | TagBucket>('all');
   const [tagSort, setTagSort] = useState<TagSortKey>('leads');
+  const [tooltip, setTooltip] = useState<HoverTooltipData | null>(null);
+
+  const showTooltip = (e: React.MouseEvent, data: Omit<HoverTooltipData, 'x' | 'y'>) => {
+    setTooltip({ ...data, x: e.clientX, y: e.clientY });
+  };
+
+  const moveTooltip = (e: React.MouseEvent) => {
+    setTooltip((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
+  };
+
+  const hideTooltip = () => setTooltip(null);
 
   const safePages = useMemo(() => pages ?? [], [pages]);
 
@@ -363,7 +389,10 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                 aria-selected={isSelected}
                 aria-controls={`${baseId}-panel-${id}`}
                 tabIndex={isSelected ? 0 : -1}
-                onClick={() => setActiveTab(id)}
+                onClick={() => {
+                  setActiveTab(id);
+                  hideTooltip();
+                }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all duration-150 cursor-pointer shrink-0 ${
                   isSelected
                     ? 'bg-white text-navy shadow-sm'
@@ -476,6 +505,32 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                         type="button"
                         aria-pressed={isSelected}
                         onClick={() => onSelectPage(pg.page_id)}
+                        onMouseEnter={(e) =>
+                          showTooltip(e, {
+                            title: pg.page_id,
+                            subtitle: `Tổng Lead: ${pg.total_leads.toLocaleString()}`,
+                            rows: [
+                              {
+                                label: 'Lead mới',
+                                value: `${pg.new_leads.toLocaleString()} (${fmtPct(pg.new_leads, pg.total_leads)}%)`,
+                                color: NEW_LEAD_COLOR,
+                              },
+                              {
+                                label: 'Contact lại',
+                                value: `${pg.recontact_leads.toLocaleString()} (${fmtPct(pg.recontact_leads, pg.total_leads)}%)`,
+                                color: RECONTACT_COLOR,
+                              },
+                              ...TAG_BUCKETS.map((b) => ({
+                                label: b,
+                                value: `${(pg.tag_stats?.[b] || 0).toLocaleString()} (${fmtPct(pg.tag_stats?.[b] || 0, pg.total_leads)}%)`,
+                                color: getTagColor(b),
+                              })),
+                            ],
+                            footer: isSelected ? 'Nhấn lại để bỏ lọc page' : 'Nhấn để lọc theo page này',
+                          })
+                        }
+                        onMouseMove={moveTooltip}
+                        onMouseLeave={hideTooltip}
                         className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
                           isSelected
                             ? 'bg-eztech-light border-eztech-border'
@@ -743,6 +798,40 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                           type="button"
                           aria-pressed={isSelected}
                           onClick={() => onSelectPage(pg.page_id)}
+                          onMouseEnter={(e) =>
+                            showTooltip(e, {
+                              title: pg.page_id,
+                              subtitle: `SĐT thu được: ${phones.toLocaleString()} (${rate.toFixed(1)}%)`,
+                              rows: [
+                                {
+                                  label: 'SĐT mới',
+                                  value: `${pg.new_phone_leads.toLocaleString()} (${fmtPct(pg.new_phone_leads, pg.new_leads)}%)`,
+                                  color: NEW_PHONE_COLOR,
+                                },
+                                {
+                                  label: 'SĐT contact lại',
+                                  value: `${pg.recontact_phone_leads.toLocaleString()} (${fmtPct(pg.recontact_phone_leads, pg.recontact_leads)}%)`,
+                                  color: RECONTACT_COLOR,
+                                },
+                                ...TAG_BUCKETS.map((b) => {
+                                  const bPhones =
+                                    phoneSegment === 'new'
+                                      ? pg.new_phone_tag_stats?.[b] || 0
+                                      : phoneSegment === 'recontact'
+                                      ? pg.recontact_phone_tag_stats?.[b] || 0
+                                      : pg.phone_tag_stats?.[b] || 0;
+                                  return {
+                                    label: b,
+                                    value: `${bPhones.toLocaleString()} SĐT`,
+                                    color: getTagColor(b),
+                                  };
+                                }),
+                              ],
+                              footer: isSelected ? 'Nhấn lại để bỏ lọc page' : 'Nhấn để lọc theo page này',
+                            })
+                          }
+                          onMouseMove={moveTooltip}
+                          onMouseLeave={hideTooltip}
                           className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-eztech-light border-eztech-border'
@@ -1025,7 +1114,43 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
                         const phoneRate = row.totalLeads > 0 ? (row.phones / row.totalLeads) * 100 : 0;
 
                         return (
-                          <tr key={row.key} className="hover:bg-slate-50 transition-colors">
+                          <tr
+                            key={row.key}
+                            onMouseEnter={(e) =>
+                              showTooltip(e, {
+                                title: row.tag,
+                                subtitle: `Nhóm: ${row.bucket}`,
+                                rows: [
+                                  {
+                                    label: 'Tổng Lead',
+                                    value: row.totalLeads.toLocaleString(),
+                                    color: getTagColor(row.bucket),
+                                  },
+                                  ...(row.hasSplit
+                                    ? [
+                                        { label: 'Tạo mới', value: `${row.newLeads.toLocaleString()} (${fmtPct(row.newLeads, row.totalLeads)}%)` },
+                                        { label: 'Contact lại', value: `${row.recontactLeads.toLocaleString()} (${fmtPct(row.recontactLeads, row.totalLeads)}%)` },
+                                      ]
+                                    : []),
+                                  ...(row.hasPhones
+                                    ? [
+                                        { label: 'SĐT thu được', value: `${row.phones.toLocaleString()} (${phoneRate.toFixed(1)}%)`, color: NEW_PHONE_COLOR },
+                                      ]
+                                    : []),
+                                  ...row.pages.slice(0, 5).map((p) => ({
+                                    label: p.pageId,
+                                    value: `${p.leads.toLocaleString()} lead`,
+                                  })),
+                                  ...(row.pages.length > 5
+                                    ? [{ label: 'Khác', value: `+${row.pages.length - 5} page` }]
+                                    : []),
+                                ],
+                              })
+                            }
+                            onMouseMove={moveTooltip}
+                            onMouseLeave={hideTooltip}
+                            className="hover:bg-slate-50 transition-colors"
+                          >
                             <td className="px-3.5 py-2.5 whitespace-nowrap">
                               <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium">
                                 <span
@@ -1099,6 +1224,49 @@ export const PageBreakdownSection = React.memo(function PageBreakdownSection({
             </div>
           )}
         </>
+      )}
+
+      {tooltip && (
+        <div
+          role="tooltip"
+          className="pointer-events-none fixed z-50 backdrop-blur-md border rounded-xl shadow-card-hover px-3 py-2.5 text-xs min-w-[210px] max-w-[300px]"
+          style={{
+            left: Math.min(tooltip.x + 14, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 316),
+            top: Math.min(tooltip.y + 14, (typeof window !== 'undefined' ? window.innerHeight : 800) - 240),
+            backgroundColor: 'var(--ez-tooltip-bg)',
+            borderColor: 'var(--ez-tooltip-border)',
+            color: 'var(--ez-text)',
+          }}
+        >
+          <div className="font-semibold text-navy truncate">{tooltip.title}</div>
+          {tooltip.subtitle && (
+            <div className="text-[11px] text-slate-400 mt-0.5 pb-1.5 border-b border-slate-200/70">
+              {tooltip.subtitle}
+            </div>
+          )}
+          <div className="mt-1.5 space-y-1">
+            {tooltip.rows.map((r, i) => (
+              <div key={`${r.label}-${i}`} className="flex items-center justify-between gap-3 text-[11px]">
+                <span className="flex items-center gap-1.5 text-slate-500 min-w-0">
+                  {r.color && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: r.color }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate">{r.label}</span>
+                </span>
+                <span className="font-semibold text-navy tabular-nums shrink-0">{r.value}</span>
+              </div>
+            ))}
+          </div>
+          {tooltip.footer && (
+            <div className="mt-1.5 pt-1.5 border-t border-slate-100/70 text-[10px] text-slate-400">
+              {tooltip.footer}
+            </div>
+          )}
+        </div>
       )}
     </section>
   );
